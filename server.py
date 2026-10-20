@@ -175,6 +175,31 @@ def unique_task_title(data, title, exclude_id=None):
     return f"{title} ({number})"
 
 
+def normalize_workspace(value):
+    """统一「项目/工作区」路径写法，保证不同来源写入后格式一致。
+
+    规则：去掉首尾空白与常见引号；分隔符统一为反斜杠；合并重复分隔符；
+    盘符字母大写；去掉末尾多余的反斜杠（盘符根目录如 D:\\ 保留）。
+    """
+    path = ("" if value is None else str(value)).strip().strip('"').strip("'").strip()
+    if not path:
+        return ""
+    path = path.replace("/", "\\")
+    unc = path.startswith("\\\\")
+    parts = [part for part in path.split("\\") if part]
+    if not parts:
+        return ""
+    drive = parts[0]
+    if len(drive) == 2 and drive[1] == ":" and drive[0].isalpha():
+        parts[0] = drive[0].upper() + ":"
+    joined = "\\".join(parts)
+    if unc:
+        return "\\\\" + joined
+    if len(joined) == 2 and joined[1] == ":":
+        return joined + "\\"
+    return joined
+
+
 def add_log(data, log_type, task, changes=None, snapshot=None):
     """追加一条操作日志。taskTitle 记录操作时的标题快照，taskId 保证改名后仍可关联。"""
     entry = {
@@ -468,7 +493,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send_error_json(400, "标题不能为空")
         goal = self._clean_multiline(body.get("goal"))
         note = self._clean_multiline(body.get("note"))
-        workspace = self._clean(body.get("workspace"))
+        workspace = normalize_workspace(body.get("workspace"))
         status = self._clean(body.get("status"))
         priority = self._clean(body.get("priority"))
         with _lock:
@@ -539,7 +564,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                     changes.append({"field": "title", "from": task.get("title", ""), "to": title})
                     task["title"] = title
             if "workspace" in body:
-                workspace = self._clean(body.get("workspace"))
+                workspace = normalize_workspace(body.get("workspace"))
                 if workspace != task.get("workspace", ""):
                     changes.append({"field": "workspace", "from": task.get("workspace", ""), "to": workspace})
                     task["workspace"] = workspace

@@ -519,6 +519,20 @@
       })).join("");
   }
 
+  // 项目/工作区：汇总已有任务的路径作为候选，避免同一目录出现多种写法
+  function workspaceOptionsHtml() {
+    var seen = {};
+    var list = [];
+    state.tasks.forEach(function (t) {
+      var path = t.workspace || "";
+      if (path && !seen[path]) { seen[path] = true; list.push(path); }
+    });
+    list.sort(function (a, b) { return a.localeCompare(b, "zh-CN"); });
+    return '<datalist id="workspaceList">' + list.map(function (path) {
+      return '<option value="' + esc(path) + '"></option>';
+    }).join("") + '</datalist>';
+  }
+
   function openNewTask() {
     var options = state.statuses.map(function (s, i) {
       return '<option value="' + esc(s) + '"' + (i === 0 ? " selected" : "") + '>' + esc(s) + '</option>';
@@ -527,7 +541,8 @@
       '<div class="modal-head"><h2>新建任务</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
       '<label class="field"><span>标题 <em>*</em></span><input id="ntTitle" type="text" placeholder="任务标题（必填）" autocomplete="off"></label>' +
-      '<label class="field"><span>项目/工作区</span><input id="ntWorkspace" type="text" placeholder="工作区目录（可选）" autocomplete="off"></label>' +
+      '<label class="field"><span>项目/工作区</span><input id="ntWorkspace" type="text" list="workspaceList" placeholder="选择历史目录或填写路径，如 D:\\Project\\my-app（可选）" autocomplete="off"></label>' +
+      workspaceOptionsHtml() +
       '<label class="field"><span>目标</span><textarea id="ntGoal" rows="3" placeholder="这个任务要达成什么？"></textarea></label>' +
       '<label class="field"><span>备注</span><textarea id="ntNote" rows="3" placeholder="补充说明（可选）"></textarea></label>' +
       '<label class="field"><span>状态</span><select id="ntStatus">' + options + '</select></label>' +
@@ -571,7 +586,8 @@
       '<div class="modal-head"><h2>编辑任务</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
       '<label class="field"><span>标题 <em>*</em></span><input id="etTitle" type="text" value="' + esc(task.title) + '" autocomplete="off"></label>' +
-      '<label class="field"><span>项目/工作区</span><input id="etWorkspace" type="text" value="' + esc(task.workspace || "") + '" autocomplete="off"></label>' +
+      '<label class="field"><span>项目/工作区</span><input id="etWorkspace" type="text" list="workspaceList" value="' + esc(task.workspace || "") + '" autocomplete="off"></label>' +
+      workspaceOptionsHtml() +
       '<label class="field"><span>目标</span><textarea id="etGoal" rows="3">' + esc(task.goal || "") + '</textarea></label>' +
       '<label class="field"><span>备注</span><textarea id="etNote" rows="3">' + esc(task.note || "") + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="etStatus">' + options.join("") + '</select></label>' +

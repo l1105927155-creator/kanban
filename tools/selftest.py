@@ -116,7 +116,7 @@ def main():
     task_id = data.get("task", {}).get("id")
     check("新增任务带优先级", data.get("task", {}).get("priority") == "高", data.get("task"))
     check("新增任务带项目/工作区",
-          data.get("task", {}).get("workspace") == "D:/Project/selftest-a", data.get("task"))
+          data.get("task", {}).get("workspace") == "D:\\Project\\selftest-a", data.get("task"))
 
     # 3b. 写入后修订标记必须变化（否则前端轮询会漏掉更新）
     status, rev_data = req("GET", "/api/rev")
@@ -146,7 +146,7 @@ def main():
     check("修改任务", status == 200 and data.get("changed") is True, data)
     task = get_task(task_id)
     check("修改已生效", task and task.get("title") == title_a2 and task.get("status") == "进行中", task)
-    check("项目/工作区已保存", task and task.get("workspace") == "D:/Project/selftest", task)
+    check("项目/工作区已保存", task and task.get("workspace") == "D:\\Project\\selftest", task)
 
     # 7. 修改日志包含修改前后值
     status, data = req("GET", "/api/logs")
@@ -209,8 +209,11 @@ def main():
           tmp_status2 not in data.get("statusColors", {}), data.get("statusColors"))
 
     # 11. 删除使用中的状态应被拒绝
-    status, data = req("POST", "/api/tasks", {"title": "自检任务B-" + STAMP, "status": "等待中"})
+    status, data = req("POST", "/api/tasks", {"title": "自检任务B-" + STAMP, "status": "等待中",
+                                              "workspace": " e:/tmp/demo/ "})
     task_b = data.get("task", {}).get("id")
+    check("工作区路径统一格式（盘符大写/反斜杠/去尾部分隔符）",
+          data.get("task", {}).get("workspace") == "E:\\tmp\\demo", data.get("task"))
     status, data = req("POST", "/api/statuses/delete", {"name": "等待中"})
     check("删除使用中状态被拒绝(409)", status == 409 and "使用" in data.get("error", ""), (status, data))
 
