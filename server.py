@@ -35,6 +35,7 @@ ALLOWED_CLIENTS = [ipaddress.ip_network(value.strip()) for value in
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", HOST}
 
 DEFAULT_STATUSES = ["待处理", "进行中", "等待中", "已完成"]
+DEFAULT_PRIORITIES = ["低", "中", "高"]
 
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -65,6 +66,7 @@ def gen_id(prefix):
 
 def default_data():
     return {"version": 1, "statuses": list(DEFAULT_STATUSES), "statusColors": {},
+            "priorities": list(DEFAULT_PRIORITIES), "priorityColors": {},
             "tasks": [], "logs": []}
 
 
@@ -112,8 +114,28 @@ def load_data():
         str(k): str(v) for k, v in colors.items()
         if k in data["statuses"] and isinstance(v, str) and COLOR_RE.match(v)
     }
+    priorities = data.get("priorities")
+    if not isinstance(priorities, list) or not priorities:
+        priorities = list(DEFAULT_PRIORITIES)
+    cleaned_priorities = []
+    for item in priorities:
+        name = str(item).strip()
+        if name and name not in cleaned_priorities:
+            cleaned_priorities.append(name)
+    data["priorities"] = cleaned_priorities or list(DEFAULT_PRIORITIES)
+    pcolors = data.get("priorityColors")
+    if not isinstance(pcolors, dict):
+        pcolors = {}
+    data["priorityColors"] = {
+        str(k): str(v) for k, v in pcolors.items()
+        if k in data["priorities"] and isinstance(v, str) and COLOR_RE.match(v)
+    }
     if not isinstance(data.get("tasks"), list):
         data["tasks"] = []
+    for task in data["tasks"]:
+        # 优先级可留空；已删除的优先级在任务上回退为未设置
+        if task.get("priority") not in data["priorities"]:
+            task["priority"] = ""
     if not isinstance(data.get("logs"), list):
         data["logs"] = []
     return data
@@ -350,6 +372,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "statuses": data["statuses"],
                 "statusDescriptions": data.get("statusDescriptions", {}),
                 "statusColors": data.get("statusColors", {}),
+                "priorities": data.get("priorities", []),
+                "priorityColors": data.get("priorityColors", {}),
                 "tasks": data["tasks"],
                 "serverTime": now_iso(),
             })
@@ -402,6 +426,14 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._set_status_color(body)
         if path == "/api/statuses/delete":
             return self._delete_status(body)
+        if path == "/api/priorities":
+            return self._add_priority(body)
+        if path == "/api/priorities/rename":
+            return self._rename_priority(body)
+        if path == "/api/priorities/color":
+            return self._set_priority_color(body)
+        if path == "/api/priorities/delete":
+            return self._delete_priority(body)
         return self._send_error_json(404, "接口不存在")
 
     def do_PATCH(self):
@@ -435,10 +467,13 @@ class BoardHandler(BaseHTTPRequestHandler):
         goal = self._clean_multiline(body.get("goal"))
         note = self._clean_multiline(body.get("note"))
         status = self._clean(body.get("status"))
+        priority = self._clean(body.get("priority"))
         with _lock:
             data = load_data()
             if status not in data["statuses"]:
                 status = data["statuses"][0]
+            if priority not in data["priorities"]:
+                priority = ""
             title = unique_task_title(data, title)
             ts = now_iso()
             task = {
@@ -447,6 +482,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "goal": goal,
                 "note": note,
                 "status": status,
+                "priority": priority,
                 "createdAt": ts,
                 "updatedAt": ts,
                 "archived": False,
@@ -454,7 +490,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             }
             data["tasks"].append(task)
             add_log(data, "create", task,
-                    snapshot={"title": title, "goal": goal, "note": note, "status": status})
+                    snapshot={"title": title, "goal": goal, "note": note,
+                              "status": status, "priority": priority})
             save_data(data)
         return self._send_json({"task": task})
 
@@ -514,6 +551,13 @@ class BoardHandler(BaseHTTPRequestHandler):
                 if status != task.get("status"):
                     changes.append({"field": "status", "from": task.get("status", ""), "to": status})
                     task["status"] = status
+            if "priority" in body:
+                priority = self._clean(body.get("priority"))
+                if priority and priority not in data["priorities"]:
+                    return self._send_error_json(400, "优先级不存在")
+                if priority != task.get("priority", ""):
+                    changes.append({"field": "priority", "from": task.get("priority", ""), "to": priority})
+                    task["priority"] = priority
             if changes:
                 task["updatedAt"] = now_iso()
                 add_log(data, "update", task, changes=changes)
@@ -546,6 +590,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "goal": task.get("goal", ""),
                 "note": task.get("note", ""),
                 "status": task.get("status", ""),
+                "priority": task.get("priority", ""),
                 "createdAt": task.get("createdAt"),
                 "archived": bool(task.get("archived")),
             })
@@ -652,6 +697,83 @@ class BoardHandler(BaseHTTPRequestHandler):
             save_data(data)
         return self._send_json({"statuses": data["statuses"]})
 
+    # ---------- 优先级 ----------
+
+    def _add_priority(self, body):
+        name = self._clean(body.get("name"))
+        if not name:
+            return self._send_error_json(400, "优先级名称不能为空")
+        with _lock:
+            data = load_data()
+            if name in data["priorities"]:
+                return self._send_error_json(409, "优先级名称已存在")
+            data["priorities"].append(name)
+            save_data(data)
+        return self._send_json({"priorities": data["priorities"]})
+
+    def _set_priority_color(self, body):
+        """设置某个优先级的主题色；传入空字符串表示恢复默认色。"""
+        name = self._clean(body.get("name"))
+        color = self._clean(body.get("color"))
+        if color and not COLOR_RE.match(color):
+            return self._send_error_json(400, "颜色格式应为 #RRGGBB")
+        with _lock:
+            data = load_data()
+            if name not in data["priorities"]:
+                return self._send_error_json(404, "优先级不存在")
+            colors = data.setdefault("priorityColors", {})
+            if color:
+                colors[name] = color.lower()
+            else:
+                colors.pop(name, None)
+            save_data(data)
+        return self._send_json({"ok": True, "name": name, "color": colors.get(name, "")})
+
+    def _rename_priority(self, body):
+        old = self._clean(body.get("from"))
+        new = self._clean(body.get("to"))
+        if not new:
+            return self._send_error_json(400, "优先级名称不能为空")
+        with _lock:
+            data = load_data()
+            if old not in data["priorities"]:
+                return self._send_error_json(404, "优先级不存在")
+            if new == old:
+                return self._send_json({"priorities": data["priorities"], "renamed": 0})
+            if new in data["priorities"]:
+                return self._send_error_json(409, "优先级名称已存在")
+            idx = data["priorities"].index(old)
+            data["priorities"][idx] = new
+            colors = data.setdefault("priorityColors", {})
+            if old in colors:
+                colors[new] = colors.pop(old)
+            renamed = 0
+            ts = now_iso()
+            for task in data["tasks"]:
+                if task.get("priority") == old:
+                    task["priority"] = new
+                    task["updatedAt"] = ts
+                    add_log(data, "update", task,
+                            changes=[{"field": "priority", "from": old, "to": new}])
+                    renamed += 1
+            save_data(data)
+        return self._send_json({"priorities": data["priorities"], "renamed": renamed})
+
+    def _delete_priority(self, body):
+        name = self._clean(body.get("name"))
+        with _lock:
+            data = load_data()
+            if name not in data["priorities"]:
+                return self._send_error_json(404, "优先级不存在")
+            used = [t for t in data["tasks"] if t.get("priority") == name]
+            if used:
+                return self._send_error_json(
+                    409, "该优先级仍被 %d 个任务使用，请先修改这些任务的优先级" % len(used))
+            data["priorities"].remove(name)
+            data.get("priorityColors", {}).pop(name, None)
+            save_data(data)
+        return self._send_json({"priorities": data["priorities"]})
+
     # ---------- 日志 ----------
 
     def _cleanup_logs(self, body):
@@ -696,6 +818,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "statuses": data["statuses"],
                 "statusDescriptions": data.get("statusDescriptions", {}),
                 "statusColors": data.get("statusColors", {}),
+                "priorities": data.get("priorities", []),
+                "priorityColors": data.get("priorityColors", {}),
                 "tasks": tasks,
                 "logs": logs,
             }

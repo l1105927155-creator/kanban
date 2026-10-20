@@ -110,9 +110,11 @@ def main():
 
     # 3. 新增任务
     status, data = req("POST", "/api/tasks", {
-        "title": title_a, "goal": "验证新增流程", "note": "自检脚本创建", "status": "待处理"})
+        "title": title_a, "goal": "验证新增流程", "note": "自检脚本创建",
+        "status": "待处理", "priority": "高"})
     check("新增任务", status == 200 and data.get("task", {}).get("id"), data)
     task_id = data.get("task", {}).get("id")
+    check("新增任务带优先级", data.get("task", {}).get("priority") == "高", data.get("task"))
 
     # 3b. 写入后修订标记必须变化（否则前端轮询会漏掉更新）
     status, rev_data = req("GET", "/api/rev")
@@ -211,6 +213,31 @@ def main():
     # 12. 状态重命名会自动同步任务
     status, data = req("POST", "/api/statuses/rename", {"from": "等待中", "to": "等待中"})
     check("重命名同名状态无副作用", status == 200 and data.get("renamed") == 0, data)
+
+    # 12b. 优先级选项：默认低/中/高，可增删改并配置颜色
+    status, data = req("GET", "/api/state")
+    check("优先级默认低中高", data.get("priorities") == ["低", "中", "高"], data.get("priorities"))
+    status, data = req("PATCH", "/api/tasks/%s" % task_id, {"priority": "不存在的优先级"})
+    check("非法优先级被拒绝(400)", status == 400, (status, data))
+    tmp_priority = "自检优先级" + STAMP
+    tmp_priority2 = tmp_priority + "-改名"
+    status, data = req("POST", "/api/priorities", {"name": tmp_priority})
+    check("新增优先级", status == 200 and tmp_priority in data.get("priorities", []), data)
+    status, data = req("POST", "/api/priorities/color",
+                       {"name": tmp_priority, "color": "#7c3aed"})
+    check("设置优先级主题色", status == 200 and data.get("color") == "#7c3aed", (status, data))
+    status, data = req("POST", "/api/priorities/rename",
+                       {"from": tmp_priority, "to": tmp_priority2})
+    check("重命名优先级", status == 200 and tmp_priority2 in data.get("priorities", []), data)
+    status, data = req("GET", "/api/state")
+    check("重命名后优先级主题色跟随",
+          data.get("priorityColors", {}).get(tmp_priority2) == "#7c3aed", data.get("priorityColors"))
+    status, data = req("POST", "/api/priorities/delete", {"name": tmp_priority2})
+    check("删除未使用优先级", status == 200 and tmp_priority2 not in data.get("priorities", []), data)
+    status, data = req("POST", "/api/priorities/delete", {"name": "高"})
+    check("删除使用中优先级被拒绝(409)", status == 409 and "使用" in data.get("error", ""), (status, data))
+    status, data = req("POST", "/api/priorities/rename", {"from": "高", "to": "高"})
+    check("重命名同名优先级无副作用", status == 200 and data.get("renamed") == 0, data)
 
     # 13. 标题为空应报错
     status, data = req("POST", "/api/tasks", {"title": "  "})

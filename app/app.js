@@ -6,6 +6,8 @@
     statuses: [],
     statusDescriptions: {}, // 状态名 -> 说明文字（可在状态管理中编辑）
     statusColors: {},       // 状态名 -> 自定义主题色（#rrggbb，空表示默认色）
+    priorities: [],         // 优先级选项（可在状态管理中配置）
+    priorityColors: {},     // 优先级名 -> 主题色
     tasks: [],
     logs: [],
     view: "board",   // board | archive | logs
@@ -31,7 +33,7 @@
     progress: { label: "进展", cls: "t-update" },
     delete: { label: "删除", cls: "t-delete" }
   };
-  var FIELD_LABEL = { title: "标题", goal: "目标", note: "备注", status: "状态" };
+  var FIELD_LABEL = { title: "标题", goal: "目标", note: "备注", status: "状态", priority: "优先级" };
   // 日志类型全集（顺序即下拉中的展示顺序），"全部类型" 作为第一项表示全选
   var ALL_LOG_TYPES = Object.keys(LOG_TYPE_META);
   state.logTypes = ALL_LOG_TYPES.slice();
@@ -87,6 +89,11 @@
     return state.statusColors[name] || colorFor(index < 0 ? 0 : index);
   }
 
+  // 优先级主题色：优先使用自定义色，未设置时按选项顺序取默认色
+  function priorityColor(name, index) {
+    return state.priorityColors[name] || colorFor(index < 0 ? 0 : index);
+  }
+
   function val(id) {
     var el = document.getElementById(id);
     return el ? el.value : "";
@@ -132,6 +139,8 @@
     state.statuses = results[0].statuses || [];
     state.statusDescriptions = results[0].statusDescriptions || {};
     state.statusColors = results[0].statusColors || {};
+    state.priorities = results[0].priorities || [];
+    state.priorityColors = results[0].priorityColors || {};
     state.tasks = results[0].tasks || [];
     state.logs = results[1].logs || [];
     if (results[2] && results[2].rev != null) lastRev = results[2].rev;
@@ -248,9 +257,17 @@
   function renderCard(task) {
     var goal = task.goal ? '<div class="card-goal">' + nl2br(task.goal) + '</div>' : "";
     var flag = task.note ? '<span class="mini-flag">有备注</span>' : "";
+    var tags = "";
+    if (task.priority) {
+      var pcolor = priorityColor(task.priority, state.priorities.indexOf(task.priority));
+      tags = '<span class="priority-pill" style="color:' + esc(pcolor) + ';background:' + esc(pcolor) + '14">' +
+        esc(task.priority) + '</span>';
+    }
+    tags += flag;
     return '<article class="card" data-action="open-task" data-id="' + esc(task.id) + '">' +
       '<div class="card-title">' + esc(task.title) + '</div>' + goal +
-      '<footer class="card-foot"><span>更新 ' + esc(fmtShort(task.updatedAt)) + '</span>' + flag + '</footer>' +
+      '<footer class="card-foot"><span>更新 ' + esc(fmtShort(task.updatedAt)) + '</span>' +
+      '<span class="card-tags">' + tags + '</span></footer>' +
       '</article>';
   }
 
@@ -566,6 +583,16 @@
     }).catch(function (err) { toast(err.message, true); });
   }
 
+  // 任务详情中的优先级为即时保存（下拉单选）
+  function savePriority(id, priority) {
+    api("/api/tasks/" + encodeURIComponent(id), "PATCH", { priority: priority })
+      .then(function (result) {
+        toast(result.changed ? "优先级已更新" : "优先级未变化");
+        return refresh().then(function () { renderDetailModal(id); });
+      })
+      .catch(function (err) { toast(err.message, true); });
+  }
+
   function openTaskDetail(id) {
     var task = taskById(id);
     if (!task) { toast("任务不存在（可能已被删除）", true); return; }
@@ -604,6 +631,14 @@
       : '<button class="btn" data-action="archive-task" data-id="' + esc(id) + '">归档</button>';
 
     var statusDesc = (state.statusDescriptions[task.status] || "").trim();
+    var priorityOptions = ['<option value="">未设置</option>'].concat(state.priorities.map(function (p) {
+      return '<option value="' + esc(p) + '"' + (p === task.priority ? " selected" : "") + '>' + esc(p) + '</option>';
+    })).join("");
+    var pColor = task.priority ? priorityColor(task.priority, state.priorities.indexOf(task.priority)) : "";
+    var priorityHtml = '<section class="detail-section detail-priority"><h4>优先级</h4>' +
+      '<select id="dtPriority" class="priority-select" data-id="' + esc(id) + '"' +
+      (pColor ? ' style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '"' : "") + '>' +
+      priorityOptions + '</select></section>';
     openModal(
       '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
@@ -612,6 +647,7 @@
       '<span style="color:' + statusColor(task.status, statusIndex) + ';font-weight:600">' + esc(task.status) + '</span>' +
       (statusDesc ? '<span class="status-desc-hint" title="' + esc(statusDesc) + '">' + esc(oneLine(statusDesc)) + '</span>' : "") +
       (task.archived ? '<span class="archived-tag">已归档</span>' : "") + '</div>' +
+      priorityHtml +
       '<section class="detail-section"><h4>目标</h4><p>' +
       (task.goal ? nl2br(task.goal) : '<span class="empty-text">未填写</span>') + '</p></section>' +
       '<section class="detail-section"><h4>备注</h4><p>' +
@@ -682,6 +718,12 @@
   var statusDirty = false; // 是否有未保存的修改
   var colorPicker = null;  // 当前展开调色盘的目标：{kind:"status"|"priority", index}
 
+  // 优先级选项草稿（与状态在同一弹窗内编辑，点「完成」统一保存）
+  var priorityDraft = [];
+  var priorityDeleted = {};
+  var priorityOrigColor = {};
+  var priorityDirty = false;
+
   // 调色盘预设色（与看板默认状态色一致）
   var COLOR_PRESETS = STATUS_COLORS.slice();
 
@@ -718,20 +760,28 @@
   }
 
   function toggleColorPicker(kind, index) {
-    syncStatusDraftFromDom();
+    syncDraftsFromDom();
     var open = colorPicker && colorPicker.kind === kind && colorPicker.index === index;
     colorPicker = open ? null : { kind: kind, index: index };
     renderStatusManager();
   }
 
   function pickColor(kind, index, color) {
-    syncStatusDraftFromDom();
-    var item = statusDraft[index];
+    syncDraftsFromDom();
+    var item = colorDraft(kind)[index];
     if (!item) return;
     item.color = color;
-    statusDirty = true;
+    if (kind === "priority") priorityDirty = true; else statusDirty = true;
     colorPicker = null;
     renderStatusManager();
+  }
+
+  function colorDraft(kind) {
+    return kind === "priority" ? priorityDraft : statusDraft;
+  }
+
+  function managerDirty() {
+    return statusDirty || priorityDirty;
   }
 
   function statusManagerRowsHtml() {
@@ -757,6 +807,11 @@
       '<div class="status-rows">' + statusManagerRowsHtml() + '</div>' +
       '<div class="status-add"><input id="newStatusName" type="text" placeholder="新状态名称，回车或点击添加" autocomplete="off">' +
       '<button class="btn" data-action="add-status">添加</button></div>' +
+      '<h4 class="manager-subtitle">优先级选项</h4>' +
+      '<p class="hint">优先级用于在任务详情中选择（下拉单选），可任意命名并配置主题色；留空表示不设置。</p>' +
+      '<div class="priority-rows">' + priorityManagerRowsHtml() + '</div>' +
+      '<div class="status-add"><input id="newPriorityName" type="text" placeholder="新优先级名称，回车或点击添加" autocomplete="off">' +
+      '<button class="btn" data-action="add-priority">添加</button></div>' +
       '</div>' +
       '<div class="modal-foot"><button class="btn btn-primary" data-action="finish-status-mgmt">完成</button></div>');
   }
@@ -775,6 +830,16 @@
       statusOrigDesc[name] = state.statusDescriptions[name] || "";
       statusOrigColor[name] = state.statusColors[name] || "";
     });
+    priorityDraft = state.priorities.map(function (name) {
+      var color = state.priorityColors[name] || "";
+      return { orig: name, name: name, color: color, colorOrig: color };
+    });
+    priorityDeleted = {};
+    priorityOrigColor = {};
+    state.priorities.forEach(function (name) {
+      priorityOrigColor[name] = state.priorityColors[name] || "";
+    });
+    priorityDirty = false;
     statusDirty = false;
     renderStatusManager();
   }
@@ -784,7 +849,7 @@
   function syncStatusDraftFromDom() {
     var modal = document.querySelector("#modalRoot .modal");
     if (!modal) return;
-    var rows = modal.querySelectorAll(".status-row-full");
+    var rows = modal.querySelectorAll(".status-rows .status-row-full");
     if (!rows.length) return;
     statusDraft = [];
     for (var i = 0; i < rows.length; i++) {
@@ -806,6 +871,110 @@
 
   function markStatusDirty() {
     statusDirty = true;
+  }
+
+  // ---------- 优先级选项（状态管理弹窗下半部分） ----------
+
+  function priorityManagerRowsHtml() {
+    return priorityDraft.map(function (item, index) {
+      var used = state.tasks.filter(function (t) { return t.priority === item.name; }).length;
+      return '<div class="status-row status-row-full priority-row" data-orig="' + esc(item.orig) +
+        '" data-color="' + esc(item.color) + '">' +
+        '<div class="status-row-top">' +
+        '<input type="text" class="priority-name-input" value="' + esc(item.name) +
+        '" autocomplete="off" style="color:' + esc(item.color || colorFor(index)) + '">' +
+        colorChipHtml("priority", index, item.color) +
+        '<span class="usage">' + used + ' 个任务</span>' +
+        '<button class="btn btn-sm btn-danger-ghost" data-action="delete-priority" data-name="' + esc(item.name) + '">删除</button>' +
+        '</div></div>';
+    }).join("");
+  }
+
+  function syncPriorityDraftFromDom() {
+    var modal = document.querySelector("#modalRoot .modal");
+    if (!modal) return;
+    var rows = modal.querySelectorAll(".priority-rows .priority-row");
+    if (!rows.length) return;
+    var draft = [];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var orig = row.getAttribute("data-orig") || "";
+      var input = row.querySelector(".priority-name-input");
+      var name = input ? input.value.trim() : "";
+      if (!name) name = orig; // 名称被清空时保留原名，保存时校验
+      draft.push({
+        orig: orig, name: name,
+        color: row.getAttribute("data-color") || "",
+        colorOrig: priorityOrigColor[orig] || "",
+      });
+    }
+    priorityDraft = draft;
+  }
+
+  function syncDraftsFromDom() {
+    syncStatusDraftFromDom();
+    syncPriorityDraftFromDom();
+  }
+
+  function addPriorityRow() {
+    var name = val("newPriorityName").trim();
+    if (!name) {
+      toast("请输入优先级名称", true);
+      var input = document.getElementById("newPriorityName");
+      if (input) input.focus();
+      return;
+    }
+    syncDraftsFromDom();
+    // 「待删除」的选项尚未真正保存删除，重新添加视为撤销删除并恢复原颜色
+    if (name in priorityDeleted) {
+      delete priorityDeleted[name];
+      var color = priorityOrigColor[name] || "";
+      priorityDraft.push({ orig: name, name: name, color: color, colorOrig: color });
+      priorityDirty = true;
+      renderStatusManager();
+      toast("已恢复优先级「" + name + "」");
+      return;
+    }
+    var exists = priorityDraft.some(function (item) { return item.name === name; }) ||
+      state.priorities.indexOf(name) >= 0;
+    if (exists) { toast("优先级名称已存在", true); return; }
+    priorityDraft.push({ orig: "", name: name, color: "", colorOrig: "" });
+    priorityDirty = true;
+    renderStatusManager();
+  }
+
+  function deletePriorityRow(name) {
+    syncDraftsFromDom();
+    var item = priorityDraft.filter(function (it) { return it.name === name; })[0];
+    if (!item) return;
+    if (!item.orig) {
+      priorityDraft = priorityDraft.filter(function (it) { return !(it.orig === "" && it.name === name); });
+      priorityDirty = true;
+      renderStatusManager();
+      toast("已移除未保存的优先级");
+      return;
+    }
+    var used = state.tasks.filter(function (t) { return t.priority === name; }).length;
+    if (used) {
+      toast("该优先级仍被 " + used + " 个任务使用，请先修改这些任务的优先级", true);
+      return;
+    }
+    priorityDraft = priorityDraft.filter(function (it) { return it.name !== name; });
+    priorityDeleted[name] = true;
+    priorityDirty = true;
+    renderStatusManager();
+    toast("已标记删除，点击「完成」保存后生效");
+  }
+
+  function validatePriorityDraft() {
+    var names = {};
+    for (var i = 0; i < priorityDraft.length; i++) {
+      var name = priorityDraft[i].name;
+      if (!name) { toast("优先级名称不能为空", true); return false; }
+      if (names[name]) { toast("优先级名称重复：「" + name + "」", true); return false; }
+      names[name] = true;
+    }
+    return true;
   }
 
   function addStatusRow() {
@@ -887,9 +1056,9 @@
   }
 
   function applyStatusDraft() {
-    // 依序执行：删除 -> 新增 -> 重命名 -> 保存说明；任一步失败即中断并提示
-    if (!validateStatusDraft()) return Promise.reject(new Error("__invalid__"));
-    syncStatusDraftFromDom();
+    // 依序执行：删除 -> 新增 -> 重命名 -> 保存说明/主题色；任一步失败即中断并提示
+    if (!validateStatusDraft() || !validatePriorityDraft()) return Promise.reject(new Error("__invalid__"));
+    syncDraftsFromDom();
     var steps = [];
     Object.keys(statusDeleted).forEach(function (name) {
       steps.push(function () { return api("/api/statuses/delete", "POST", { name: name }); });
@@ -913,15 +1082,33 @@
         });
       }
     });
+    Object.keys(priorityDeleted).forEach(function (name) {
+      steps.push(function () { return api("/api/priorities/delete", "POST", { name: name }); });
+    });
+    priorityDraft.forEach(function (item) {
+      if (!item.orig) {
+        steps.push(function () { return api("/api/priorities", "POST", { name: item.name }); });
+      } else if (item.name !== item.orig) {
+        steps.push(function () {
+          return api("/api/priorities/rename", "POST", { from: item.orig, to: item.name });
+        });
+      }
+      if ((item.color || "") !== (item.colorOrig || "")) {
+        steps.push(function () {
+          return api("/api/priorities/color", "POST", { name: item.name, color: item.color || "" });
+        });
+      }
+    });
     return steps.reduce(function (chain, step) {
       return chain.then(step);
     }, Promise.resolve());
   }
 
   function finishStatusMgmt() {
-    if (!statusDirty) { closeModal(); return; }
+    if (!managerDirty()) { closeModal(); return; }
     applyStatusDraft().then(function () {
       statusDirty = false;
+      priorityDirty = false;
       closeModal();
       toast("状态修改已保存");
       return refresh();
@@ -931,7 +1118,7 @@
   }
 
   function closeStatusMgmt() {
-    if (!statusDirty) { closeModal(); return; }
+    if (!managerDirty()) { closeModal(); return; }
     openModal(
       '<div class="modal-head"><h2>未保存的修改</h2><button class="icon-btn" data-action="close-status-mgmt">×</button></div>' +
       '<div class="modal-body">' +
@@ -946,12 +1133,14 @@
 
   function discardStatusMgmt() {
     statusDirty = false;
+    priorityDirty = false;
     closeModal();
   }
 
   function saveCloseStatusMgmt() {
     applyStatusDraft().then(function () {
       statusDirty = false;
+      priorityDirty = false;
       closeModal();
       toast("状态修改已保存");
       return refresh();
@@ -1139,6 +1328,8 @@
       case "toggle-log-types": toggleLogTypeMenu(); break;
       case "close-modal": closeModal(); break;
       case "add-status": addStatusRow(); break;
+      case "add-priority": addPriorityRow(); break;
+      case "delete-priority": deletePriorityRow(el.getAttribute("data-name") || ""); break;
       case "toggle-color": toggleColorPicker(el.getAttribute("data-target"), parseInt(el.getAttribute("data-index"), 10)); break;
       case "pick-color": pickColor(el.getAttribute("data-target"), parseInt(el.getAttribute("data-index"), 10), el.getAttribute("data-color") || ""); break;
       case "delete-status": openDeleteStatusConfirm(el.getAttribute("data-name") || ""); break;
@@ -1162,6 +1353,10 @@
       pickColor(box.getAttribute("data-target"), parseInt(box.getAttribute("data-index"), 10), box.value);
       return;
     }
+    if (box && box.id === "dtPriority") {
+      savePriority(box.getAttribute("data-id"), box.value);
+      return;
+    }
     if (box && box.id === "logTimeFilter") {
       state.logRange = box.value;
       updateLogsList();
@@ -1174,6 +1369,9 @@
               t.classList.contains("status-desc-input"))) {
       statusDirty = true;
     }
+    if (t && t.classList.contains("priority-name-input")) {
+      priorityDirty = true;
+    }
     if (t && t.id === "logKeywordFilter") {
       state.logKeyword = t.value.trim();
       updateLogsList();
@@ -1183,6 +1381,7 @@
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Enter" && ev.target) {
       if (ev.target.id === "newStatusName") { addStatusRow(); }
+      else if (ev.target.id === "newPriorityName") { addPriorityRow(); }
       else if (ev.target.id === "ntTitle") { saveNewTask(); }
     }
   });
