@@ -766,25 +766,42 @@
       '</div>';
   }
 
+  // 调色盘只做局部 DOM 更新：整块重绘会让弹窗重播出场动画，表现为闪一下
+  function closeColorPopover() {
+    var pop = document.querySelector("#modalRoot .color-pop");
+    if (pop) pop.parentNode.removeChild(pop);
+    var openChip = document.querySelector("#modalRoot .color-chip.open");
+    if (openChip) openChip.classList.remove("open");
+    colorPicker = null;
+  }
+
   function toggleColorPicker(kind, index) {
-    syncDraftsFromDom();
-    var open = colorPicker && colorPicker.kind === kind && colorPicker.index === index;
-    colorPicker = open ? null : { kind: kind, index: index };
-    renderStatusManager();
+    var same = colorPicker && colorPicker.kind === kind && colorPicker.index === index;
+    closeColorPopover();
+    if (same) return;
+    var chip = document.querySelector('#modalRoot .color-chip[data-target="' + kind +
+      '"][data-index="' + index + '"]');
+    if (!chip) return;
+    var row = chip.closest("[data-color]");
+    var color = row ? (row.getAttribute("data-color") || "") : "";
+    chip.parentNode.insertAdjacentHTML("beforeend", colorPaletteHtml(kind, index, color));
+    chip.classList.add("open");
+    colorPicker = { kind: kind, index: index };
   }
 
   function pickColor(kind, index, color) {
-    syncDraftsFromDom();
-    var item = colorDraft(kind)[index];
-    if (!item) return;
-    item.color = color;
+    var chip = document.querySelector('#modalRoot .color-chip[data-target="' + kind +
+      '"][data-index="' + index + '"]');
+    if (!chip) return;
+    var row = chip.closest("[data-color]");
+    if (!row) return;
+    // data-color 是后续 syncDraftsFromDom 的取值源，先写回再更新外观
+    row.setAttribute("data-color", color || "");
+    chip.style.background = color || presetColor(index);
+    var nameInput = row.querySelector(kind === "priority" ? ".priority-name-input" : ".status-name-input");
+    if (nameInput) nameInput.style.color = color || colorFor(index);
     if (kind === "priority") priorityDirty = true; else statusDirty = true;
-    colorPicker = null;
-    renderStatusManager();
-  }
-
-  function colorDraft(kind) {
-    return kind === "priority" ? priorityDraft : statusDraft;
+    closeColorPopover();
   }
 
   function managerDirty() {
@@ -1293,13 +1310,9 @@
     var typeDropdown = document.getElementById("logTypeDropdown");
     if (typeDropdown && target && !typeDropdown.contains(target)) closeLogTypeMenu();
 
-    // 点击调色盘以外的空白区域时收起调色盘（不拦截带动作的按钮点击）
-    if (colorPicker && target && target.closest && !target.closest(".color-wrap") &&
-        !target.closest("[data-action]") && document.querySelector("#modalRoot .status-rows")) {
-      syncStatusDraftFromDom();
-      colorPicker = null;
-      renderStatusManager();
-      return;
+    // 点击调色盘以外的空白区域时收起调色盘（局部移除，不重绘弹窗）
+    if (colorPicker && target && target.closest && !target.closest(".color-wrap")) {
+      closeColorPopover();
     }
 
     var tab = target.closest ? target.closest(".tab") : null;
