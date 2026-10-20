@@ -11,6 +11,8 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 appDir = fso.GetParentFolderName(WScript.ScriptFullName)
 portFile = fso.BuildPath(appDir, "port.txt")
+' 先静默启动本机选目录助手（失败不影响看板打开）
+StartDirPicker
 
 Dim remoteFile, remoteStream
 remoteFile = fso.BuildPath(appDir, "remote-url.txt")
@@ -156,3 +158,40 @@ Sub OpenApp(url)
     sh.Run url, 1, False
   End If
 End Sub
+' ---------- 本机选目录助手 ----------
+
+' 静默启动 tools/dir_picker.py：用 pyw/pythonw 无窗口运行；已在运行则跳过
+Sub StartDirPicker()
+  Dim helper
+  helper = fso.BuildPath(appDir, "tools\dir_picker.py")
+  If Not fso.FileExists(helper) Then Exit Sub
+  If IsPickerUp() Then Exit Sub
+  On Error Resume Next
+  sh.Run "pyw.exe """ & helper & """", 0, False
+  If Err.Number <> 0 Then
+    Err.Clear
+    sh.Run "pythonw.exe """ & helper & """", 0, False
+    Err.Clear
+  End If
+  On Error GoTo 0
+End Sub
+
+' 探测 http://127.0.0.1:8799/ping，确认助手可用
+Function IsPickerUp()
+  Dim http
+  IsPickerUp = False
+  On Error Resume Next
+  Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  If Err.Number = 0 Then
+    http.setTimeouts 200, 200, 400, 400
+    http.open "GET", "http://127.0.0.1:8799/ping", False
+    http.send
+    If Err.Number = 0 Then
+      If http.status = 200 Then
+        If InStr(http.responseText, "dir-picker") > 0 Then IsPickerUp = True
+      End If
+    End If
+  End If
+  Err.Clear
+  On Error GoTo 0
+End Function

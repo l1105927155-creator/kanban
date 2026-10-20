@@ -93,7 +93,11 @@ class PickerHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), PickerHandler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), PickerHandler)
+    except OSError:
+        # 端口已被占用：说明已有实例在运行（启动器会先探测），静默退出即可
+        return
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print("目录选择助手已启动：http://127.0.0.1:%d/（保持运行；Ctrl+C 退出）" % PORT)
     try:
