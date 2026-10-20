@@ -510,6 +510,15 @@
     document.getElementById("modalRoot").innerHTML = "";
   }
 
+  // 优先级下拉选项（含“未设置”），新建 / 编辑 / 详情共用
+  function priorityOptionsHtml(selected) {
+    var picked = selected || "";
+    return ['<option value=""' + (picked ? "" : " selected") + '>未设置</option>']
+      .concat(state.priorities.map(function (p) {
+        return '<option value="' + esc(p) + '"' + (p === picked ? " selected" : "") + '>' + esc(p) + '</option>';
+      })).join("");
+  }
+
   function openNewTask() {
     var options = state.statuses.map(function (s, i) {
       return '<option value="' + esc(s) + '"' + (i === 0 ? " selected" : "") + '>' + esc(s) + '</option>';
@@ -522,6 +531,7 @@
       '<label class="field"><span>目标</span><textarea id="ntGoal" rows="3" placeholder="这个任务要达成什么？"></textarea></label>' +
       '<label class="field"><span>备注</span><textarea id="ntNote" rows="3" placeholder="补充说明（可选）"></textarea></label>' +
       '<label class="field"><span>状态</span><select id="ntStatus">' + options + '</select></label>' +
+      '<label class="field"><span>优先级</span><select id="ntPriority">' + priorityOptionsHtml("") + '</select></label>' +
       '</div>' +
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
@@ -539,7 +549,8 @@
       workspace: val("ntWorkspace"),
       goal: val("ntGoal"),
       note: val("ntNote"),
-      status: val("ntStatus")
+      status: val("ntStatus"),
+      priority: val("ntPriority")
     }).then(function () {
       closeModal();
       toast("任务已创建");
@@ -564,6 +575,7 @@
       '<label class="field"><span>目标</span><textarea id="etGoal" rows="3">' + esc(task.goal || "") + '</textarea></label>' +
       '<label class="field"><span>备注</span><textarea id="etNote" rows="3">' + esc(task.note || "") + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="etStatus">' + options.join("") + '</select></label>' +
+      '<label class="field"><span>优先级</span><select id="etPriority">' + priorityOptionsHtml(task.priority) + '</select></label>' +
       '</div>' +
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
@@ -581,7 +593,8 @@
       workspace: val("etWorkspace"),
       goal: val("etGoal"),
       note: val("etNote"),
-      status: val("etStatus")
+      status: val("etStatus"),
+      priority: val("etPriority")
     }).then(function (result) {
       toast(result.changed ? "修改已保存" : "没有检测到修改");
       return refresh().then(function () { renderDetailModal(id); });
@@ -636,14 +649,11 @@
       : '<button class="btn" data-action="archive-task" data-id="' + esc(id) + '">归档</button>';
 
     var statusDesc = (state.statusDescriptions[task.status] || "").trim();
-    var priorityOptions = ['<option value="">未设置</option>'].concat(state.priorities.map(function (p) {
-      return '<option value="' + esc(p) + '"' + (p === task.priority ? " selected" : "") + '>' + esc(p) + '</option>';
-    })).join("");
     var pColor = task.priority ? priorityColor(task.priority, state.priorities.indexOf(task.priority)) : "";
     var priorityHtml = '<section class="detail-section detail-priority"><h4>优先级</h4>' +
       '<select id="dtPriority" class="priority-select" data-id="' + esc(id) + '"' +
       (pColor ? ' style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '"' : "") + '>' +
-      priorityOptions + '</select></section>';
+      priorityOptionsHtml(task.priority) + '</select></section>';
     openModal(
       '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
