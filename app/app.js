@@ -113,9 +113,11 @@
 
   // ---------- 网络 ----------
 
-  function api(path, method, body) {
+  function api(path, method, body, extraHeaders) {
     var opts = { method: method || "GET" };
-    if (opts.method !== "GET") opts.headers = { "X-Board-Request": "1" };
+    if (opts.method !== "GET" || extraHeaders) {
+      opts.headers = Object.assign({ "X-Board-Request": "1" }, extraHeaders || {});
+    }
     if (body !== undefined) {
       opts.headers = opts.headers || {};
       opts.headers["Content-Type"] = "application/json";
@@ -533,20 +535,137 @@
     }).join("") + '</datalist>';
   }
 
-  function openNewTask() {
+  // 项目/工作区输入 + 两种目录选择：服务器（看板所在主机）与本机（本地小助手）
+  function workspaceFieldHtml(inputId, value) {
+    return '<label class="field"><span>项目/工作区</span>' +
+      '<div class="path-picker">' +
+      '<input id="' + inputId + '" type="text" list="workspaceList" value="' + esc(value || "") + '"' +
+      ' placeholder="选择或填写目录（可选）" autocomplete="off">' +
+      '<button type="button" class="btn btn-sm" data-action="browse-server-dir" data-input="' + inputId + '">服务器…</button>' +
+      '<button type="button" class="btn btn-sm" data-action="browse-local-dir" data-input="' + inputId + '">本机…</button>' +
+      '</div></label>';
+  }
+
+  // ---------- 目录选择：服务器（看板所在主机）与本机（本地小助手） ----------
+
+  var LOCAL_PICKER = "http://127.0.0.1:8799";
+  var dirPick = null;   // {kind, id, values}：发起选择前保存的表单，选择后原样恢复
+  var dirState = null;  // 服务器目录浏览的当前状态
+
+  function currentTaskForm() {
+    if (document.getElementById("ntTitle")) {
+      return {
+        kind: "new",
+        values: { title: val("ntTitle"), workspace: val("ntWorkspace"), goal: val("ntGoal"),
+                  note: val("ntNote"), status: val("ntStatus"), priority: val("ntPriority") }
+      };
+    }
+    var saveEdit = document.querySelector("#modalRoot [data-action='save-edit-task']");
+    if (saveEdit) {
+      return {
+        kind: "edit",
+        id: saveEdit.getAttribute("data-id"),
+        values: { title: val("etTitle"), workspace: val("etWorkspace"), goal: val("etGoal"),
+                  note: val("etNote"), status: val("etStatus"), priority: val("etPriority") }
+      };
+    }
+    return null;
+  }
+
+  function openTaskForm(kind, id, values) {
+    if (kind === "edit") openEditModal(id, values);
+    else openNewTask(values);
+  }
+
+  function loadServerDir(path) {
+    var url = "/api/fs/list" + (path ? "?path=" + encodeURIComponent(path) : "");
+    api(url, "GET", undefined, { "X-Board-Request": "1" })
+      .then(function (data) { dirState = data; renderDirPicker(); })
+      .catch(function (err) { toast(err.message, true); });
+  }
+
+  function renderDirPicker() {
+    var d = dirState || { path: "", root: "", parent: null, atRoot: true, dirs: [] };
+    var rows = d.dirs.map(function (item) {
+      return '<button type="button" class="dir-row" data-action="enter-dir" data-path="' + esc(item.path) + '">' +
+        '<span class="dir-arrow">▸</span>' + esc(item.name) + '</button>';
+    }).join("");
+    if (!rows) rows = '<p class="empty-text dir-empty">（没有子目录）</p>';
+    openModal(
+      '<div class="modal-head"><h2>选择服务器目录</h2>' +
+      '<button class="icon-btn" data-action="cancel-dir-pick">×</button></div>' +
+      '<div class="modal-body">' +
+      '<p class="hint">浏览看板服务所在主机（根目录 ' + esc(d.root) + '），只能选择该根目录内的路径。</p>' +
+      '<p class="dir-path">' + esc(d.path || d.root) + '</p>' +
+      '<div class="dir-list">' +
+      (d.atRoot ? "" :
+        '<button type="button" class="dir-row dir-up" data-action="enter-dir" data-path="' +
+        esc(d.parent || "") + '">↑ 上级目录</button>') +
+      rows + '</div></div>' +
+      '<div class="modal-foot">' +
+      '<button class="btn" data-action="cancel-dir-pick">取消</button>' +
+      '<button class="btn btn-primary" data-action="choose-dir">选择此目录</button>' +
+      '</div>');
+  }
+
+  function browseServerDir() {
+    var form = currentTaskForm();
+    if (!form) return;
+    dirPick = form;
+    loadServerDir("");
+  }
+
+  function chooseDir() {
+    if (!dirPick || !dirState) { closeModal(); return; }
+    dirPick.values.workspace = dirState.path;
+    var form = dirPick;
+    dirPick = null;
+    openTaskForm(form.kind, form.id, form.values);
+  }
+
+  function cancelDirPick() {
+    if (!dirPick) { closeModal(); return; }
+    var form = dirPick;
+    dirPick = null;
+    openTaskForm(form.kind, form.id, form.values);
+  }
+
+  function browseLocalDir() {
+    var form = currentTaskForm();
+    if (!form) return;
+    fetch(LOCAL_PICKER + "/pick", { method: "GET" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        var path = (data && data.path) || "";
+        if (!path) { toast("已取消选择"); openTaskForm(form.kind, form.id, form.values); return; }
+        form.values.workspace = path;
+        openTaskForm(form.kind, form.id, form.values);
+      })
+      .catch(function () {
+        toast("未检测到本机选目录助手，请先运行 tools/dir_picker.py", true);
+        openTaskForm(form.kind, form.id, form.values);
+      });
+  }
+
+  function openNewTask(prefill) {
+    var p = prefill || {};
     var options = state.statuses.map(function (s, i) {
-      return '<option value="' + esc(s) + '"' + (i === 0 ? " selected" : "") + '>' + esc(s) + '</option>';
+      var picked = p.status ? p.status === s : i === 0;
+      return '<option value="' + esc(s) + '"' + (picked ? " selected" : "") + '>' + esc(s) + '</option>';
     }).join("");
     openModal(
       '<div class="modal-head"><h2>新建任务</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
-      '<label class="field"><span>标题 <em>*</em></span><input id="ntTitle" type="text" placeholder="任务标题（必填）" autocomplete="off"></label>' +
-      '<label class="field"><span>项目/工作区</span><input id="ntWorkspace" type="text" list="workspaceList" placeholder="选择历史目录或填写路径，如 D:\\Project\\my-app（可选）" autocomplete="off"></label>' +
+      '<label class="field"><span>标题 <em>*</em></span><input id="ntTitle" type="text" value="' + esc(p.title || "") + '" placeholder="任务标题（必填）" autocomplete="off"></label>' +
+      workspaceFieldHtml("ntWorkspace", p.workspace) +
       workspaceOptionsHtml() +
-      '<label class="field"><span>目标</span><textarea id="ntGoal" rows="3" placeholder="这个任务要达成什么？"></textarea></label>' +
-      '<label class="field"><span>备注</span><textarea id="ntNote" rows="3" placeholder="补充说明（可选）"></textarea></label>' +
+      '<label class="field"><span>目标</span><textarea id="ntGoal" rows="3" placeholder="这个任务要达成什么？">' + esc(p.goal || "") + '</textarea></label>' +
+      '<label class="field"><span>备注</span><textarea id="ntNote" rows="3" placeholder="补充说明（可选）">' + esc(p.note || "") + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="ntStatus">' + options + '</select></label>' +
-      '<label class="field"><span>优先级</span><select id="ntPriority">' + priorityOptionsHtml("") + '</select></label>' +
+      '<label class="field"><span>优先级</span><select id="ntPriority">' + priorityOptionsHtml(p.priority) + '</select></label>' +
       '</div>' +
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
@@ -573,25 +692,32 @@
     }).catch(function (err) { toast(err.message, true); });
   }
 
-  function openEditModal(id) {
+  function openEditModal(id, prefill) {
     var task = taskById(id);
     if (!task) return;
+    var p = prefill || {};
+    var title = p.title !== undefined ? p.title : task.title;
+    var workspace = p.workspace !== undefined ? p.workspace : (task.workspace || "");
+    var goal = p.goal !== undefined ? p.goal : (task.goal || "");
+    var note = p.note !== undefined ? p.note : (task.note || "");
+    var status = p.status !== undefined ? p.status : task.status;
+    var priority = p.priority !== undefined ? p.priority : task.priority;
     var options = state.statuses.map(function (s) {
-      return '<option value="' + esc(s) + '"' + (s === task.status ? " selected" : "") + '>' + esc(s) + '</option>';
+      return '<option value="' + esc(s) + '"' + (s === status ? " selected" : "") + '>' + esc(s) + '</option>';
     });
-    if (state.statuses.indexOf(task.status) < 0) {
-      options.push('<option selected value="' + esc(task.status) + '">' + esc(task.status) + '</option>');
+    if (state.statuses.indexOf(status) < 0) {
+      options.push('<option selected value="' + esc(status) + '">' + esc(status) + '</option>');
     }
     openModal(
       '<div class="modal-head"><h2>编辑任务</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
-      '<label class="field"><span>标题 <em>*</em></span><input id="etTitle" type="text" value="' + esc(task.title) + '" autocomplete="off"></label>' +
-      '<label class="field"><span>项目/工作区</span><input id="etWorkspace" type="text" list="workspaceList" value="' + esc(task.workspace || "") + '" autocomplete="off"></label>' +
+      '<label class="field"><span>标题 <em>*</em></span><input id="etTitle" type="text" value="' + esc(title) + '" autocomplete="off"></label>' +
+      workspaceFieldHtml("etWorkspace", workspace) +
       workspaceOptionsHtml() +
-      '<label class="field"><span>目标</span><textarea id="etGoal" rows="3">' + esc(task.goal || "") + '</textarea></label>' +
-      '<label class="field"><span>备注</span><textarea id="etNote" rows="3">' + esc(task.note || "") + '</textarea></label>' +
+      '<label class="field"><span>目标</span><textarea id="etGoal" rows="3">' + esc(goal) + '</textarea></label>' +
+      '<label class="field"><span>备注</span><textarea id="etNote" rows="3">' + esc(note) + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="etStatus">' + options.join("") + '</select></label>' +
-      '<label class="field"><span>优先级</span><select id="etPriority">' + priorityOptionsHtml(task.priority) + '</select></label>' +
+      '<label class="field"><span>优先级</span><select id="etPriority">' + priorityOptionsHtml(priority) + '</select></label>' +
       '</div>' +
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
@@ -1368,6 +1494,11 @@
       case "close-modal": closeModal(); break;
       case "add-status": addStatusRow(); break;
       case "add-priority": addPriorityRow(); break;
+      case "browse-server-dir": browseServerDir(); break;
+      case "browse-local-dir": browseLocalDir(); break;
+      case "enter-dir": loadServerDir(el.getAttribute("data-path") || ""); break;
+      case "choose-dir": chooseDir(); break;
+      case "cancel-dir-pick": cancelDirPick(); break;
       case "delete-priority": deletePriorityRow(el.getAttribute("data-name") || ""); break;
       case "toggle-color": toggleColorPicker(el.getAttribute("data-target"), parseInt(el.getAttribute("data-index"), 10)); break;
       case "pick-color": pickColor(el.getAttribute("data-target"), parseInt(el.getAttribute("data-index"), 10), el.getAttribute("data-color") || ""); break;

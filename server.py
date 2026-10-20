@@ -37,6 +37,10 @@ ALLOWED_HOSTS = {"127.0.0.1", "localhost", HOST}
 DEFAULT_STATUSES = ["待处理", "进行中", "等待中", "已完成"]
 DEFAULT_PRIORITIES = ["低", "中", "高"]
 
+# 目录浏览接口的根目录：只能在其内部逐级浏览，避免暴露服务端整盘
+FS_ROOT = os.path.realpath(os.environ.get("TASK_BOARD_FS_ROOT") or os.path.expanduser("~"))
+MAX_DIRS = 500
+
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 # 是否记录“查看”日志：默认关闭以避免重复记录快速堆积；置为 True 可重新启用。
@@ -362,6 +366,48 @@ class BoardHandler(BaseHTTPRequestHandler):
     def _clean_multiline(value):
         return "" if value is None else str(value).replace("\r\n", "\n").strip()
 
+    # ---------- 目录浏览（供前端选择服务器目录） ----------
+
+    def _list_dirs(self, query):
+        """列出 FS_ROOT 内的子目录，供前端「服务器目录」选择器逐级浏览。"""
+        if self.headers.get("X-Board-Request") != "1":
+            return self._send_error_json(403, "请求来源不被允许")
+        from urllib.parse import parse_qs
+        requested = parse_qs(query).get("path", [""])[0]
+        root = FS_ROOT
+        target = os.path.realpath(requested) if requested else root
+        prefix = root.rstrip(os.sep) + os.sep
+        if not (target == root or target.startswith(prefix)):
+            return self._send_error_json(403, "只能浏览指定根目录内的路径")
+        if not os.path.isdir(target):
+            return self._send_error_json(404, "目录不存在")
+        dirs = []
+        try:
+            with os.scandir(target) as entries:
+                for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    real = os.path.realpath(entry.path)
+                    if not (real == root or real.startswith(prefix)):
+                        continue
+                    dirs.append({"name": entry.name, "path": real})
+        except OSError as exc:
+            return self._send_error_json(500, "无法读取目录：%s" % exc)
+        dirs.sort(key=lambda item: item["name"].lower())
+        return self._send_json({
+            "root": root,
+            "path": target,
+            "parent": None if target == root else os.path.dirname(target),
+            "atRoot": target == root,
+            "dirs": dirs[:MAX_DIRS],
+            "truncated": len(dirs) > MAX_DIRS,
+        })
+
     # ---------- 静态文件 ----------
 
     def _serve_static(self, path):
@@ -408,6 +454,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             with _lock:
                 data = load_data()
             return self._send_json({"logs": list(reversed(data["logs"]))})
+        if path == "/api/fs/list":
+            return self._list_dirs(self.path.split("?", 1)[1] if "?" in self.path else "")
         if path == "/api/rev":
             # 轻量接口：只返回修订标记，供前端轮询判断是否需要重新拉取数据
             with _lock:
