@@ -601,16 +601,6 @@
     }).catch(function (err) { toast(err.message, true); });
   }
 
-  // 任务详情中的优先级为即时保存（下拉单选）
-  function savePriority(id, priority) {
-    api("/api/tasks/" + encodeURIComponent(id), "PATCH", { priority: priority })
-      .then(function (result) {
-        toast(result.changed ? "优先级已更新" : "优先级未变化");
-        return refresh().then(function () { renderDetailModal(id); });
-      })
-      .catch(function (err) { toast(err.message, true); });
-  }
-
   function openTaskDetail(id) {
     var task = taskById(id);
     if (!task) { toast("任务不存在（可能已被删除）", true); return; }
@@ -649,11 +639,14 @@
       : '<button class="btn" data-action="archive-task" data-id="' + esc(id) + '">归档</button>';
 
     var statusDesc = (state.statusDescriptions[task.status] || "").trim();
+    // 详情只展示优先级，修改需进入编辑页
     var pColor = task.priority ? priorityColor(task.priority, state.priorities.indexOf(task.priority)) : "";
     var priorityHtml = '<section class="detail-section detail-priority"><h4>优先级</h4>' +
-      '<select id="dtPriority" class="priority-select" data-id="' + esc(id) + '"' +
-      (pColor ? ' style="color:' + esc(pColor) + ';border-color:' + esc(pColor) + '"' : "") + '>' +
-      priorityOptionsHtml(task.priority) + '</select></section>';
+      (task.priority
+        ? '<span class="priority-pill" style="color:' + esc(pColor) + ';background:' + esc(pColor) + '14">' +
+          esc(task.priority) + '</span>'
+        : '<p><span class="empty-text">未设置</span></p>') +
+      '</section>';
     openModal(
       '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
@@ -1381,10 +1374,6 @@
     }
     if (box && box.classList && box.classList.contains("color-input")) {
       pickColor(box.getAttribute("data-target"), parseInt(box.getAttribute("data-index"), 10), box.value);
-      return;
-    }
-    if (box && box.id === "dtPriority") {
-      savePriority(box.getAttribute("data-id"), box.value);
       return;
     }
     if (box && box.id === "logTimeFilter") {
