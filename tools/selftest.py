@@ -111,10 +111,12 @@ def main():
     # 3. 新增任务
     status, data = req("POST", "/api/tasks", {
         "title": title_a, "goal": "验证新增流程", "note": "自检脚本创建",
-        "status": "待处理", "priority": "高"})
+        "status": "待处理", "priority": "高", "workspace": "D:/Project/selftest-a"})
     check("新增任务", status == 200 and data.get("task", {}).get("id"), data)
     task_id = data.get("task", {}).get("id")
     check("新增任务带优先级", data.get("task", {}).get("priority") == "高", data.get("task"))
+    check("新增任务带项目/工作区",
+          data.get("task", {}).get("workspace") == "D:/Project/selftest-a", data.get("task"))
 
     # 3b. 写入后修订标记必须变化（否则前端轮询会漏掉更新）
     status, rev_data = req("GET", "/api/rev")
@@ -139,10 +141,12 @@ def main():
 
     # 6. 修改标题与备注
     status, data = req("PATCH", "/api/tasks/%s" % task_id,
-                       {"title": title_a2, "note": "备注已修改", "status": "进行中"})
+                       {"title": title_a2, "note": "备注已修改", "status": "进行中",
+                        "workspace": "D:/Project/selftest"})
     check("修改任务", status == 200 and data.get("changed") is True, data)
     task = get_task(task_id)
     check("修改已生效", task and task.get("title") == title_a2 and task.get("status") == "进行中", task)
+    check("项目/工作区已保存", task and task.get("workspace") == "D:/Project/selftest", task)
 
     # 7. 修改日志包含修改前后值
     status, data = req("GET", "/api/logs")

@@ -163,11 +163,13 @@ def get_task(task_id: str) -> dict:
 
 @mcp.tool()
 def create_task(title: str, goal: str = "", note: str = "", status: str = "",
-                priority: str = "") -> dict:
+                priority: str = "", workspace: str = "") -> dict:
     """用户要求将新任务加入看板时创建记录；“跟进已有任务”不是创建指令。
     默认使用首个状态。goal 写预期成果，note 只写长期有效的背景、约束或注意事项；
-    勿将执行流水账写入备注。priority 需为看板已配置的优先级选项，留空表示不设置。"""
-    data = {"title": title, "goal": goal, "note": note, "priority": priority}
+    勿将执行流水账写入备注。priority 需为看板已配置的优先级选项，留空表示不设置。
+    workspace 填写项目/工作区目录，非必填。"""
+    data = {"title": title, "goal": goal, "note": note,
+            "priority": priority, "workspace": workspace}
     if status:
         data["status"] = status
     return _api("/api/tasks", "POST", data)
@@ -176,11 +178,12 @@ def create_task(title: str, goal: str = "", note: str = "", status: str = "",
 @mcp.tool()
 def update_task(task_id: str, title: Optional[str] = None,
                 goal: Optional[str] = None, note: Optional[str] = None,
-                status: Optional[str] = None, priority: Optional[str] = None) -> dict:
-    """只更新传入字段。goal 保留任务目标，note 仅记录长期有效的信息，不要反复追加阶段报告、测试明细或操作流水；进展请用 add_progress。标记完成前确认验收条件。priority 传空字符串表示清除优先级。"""
+                status: Optional[str] = None, priority: Optional[str] = None,
+                workspace: Optional[str] = None) -> dict:
+    """只更新传入字段。goal 保留任务目标，note 仅记录长期有效的信息，不要反复追加阶段报告、测试明细或操作流水；进展请用 add_progress。标记完成前确认验收条件。priority 传空字符串表示清除优先级；workspace 为项目/工作区目录。"""
     body = {k: v for k, v in
             {"title": title, "goal": goal, "note": note, "status": status,
-             "priority": priority}.items()
+             "priority": priority, "workspace": workspace}.items()
             if v is not None}
     if not body:
         raise ValueError("至少提供一个待更新字段")

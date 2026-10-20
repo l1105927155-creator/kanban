@@ -73,8 +73,8 @@ dsh plugin --profile desktop add dsh-mcp-connector
 
 - `list_tasks(keyword, status, include_archived)`：查询和筛选任务。
 - `get_task(task_id)`：获取任务完整信息和该任务的所有操作日志。
-- `create_task(title, goal, note, status, priority)`：创建任务。
-- `update_task(task_id, title, goal, note, status, priority)`：只更新指定字段，可变更状态与优先级。
+- `create_task(title, goal, note, status, priority, workspace)`：创建任务。
+- `update_task(task_id, title, goal, note, status, priority, workspace)`：只更新指定字段，可变更状态与优先级。
 - `add_progress(task_id, text)`：记录简短进展、问题结论或验收结果，不覆盖任务备注。
 
 ## 记录原则

@@ -136,6 +136,8 @@ def load_data():
         # 优先级可留空；已删除的优先级在任务上回退为未设置
         if task.get("priority") not in data["priorities"]:
             task["priority"] = ""
+        if not isinstance(task.get("workspace"), str):
+            task["workspace"] = ""
     if not isinstance(data.get("logs"), list):
         data["logs"] = []
     return data
@@ -466,6 +468,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send_error_json(400, "标题不能为空")
         goal = self._clean_multiline(body.get("goal"))
         note = self._clean_multiline(body.get("note"))
+        workspace = self._clean(body.get("workspace"))
         status = self._clean(body.get("status"))
         priority = self._clean(body.get("priority"))
         with _lock:
@@ -479,6 +482,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             task = {
                 "id": gen_id("task-"),
                 "title": title,
+                "workspace": workspace,
                 "goal": goal,
                 "note": note,
                 "status": status,
@@ -490,8 +494,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             }
             data["tasks"].append(task)
             add_log(data, "create", task,
-                    snapshot={"title": title, "goal": goal, "note": note,
-                              "status": status, "priority": priority})
+                    snapshot={"title": title, "workspace": workspace, "goal": goal,
+                              "note": note, "status": status, "priority": priority})
             save_data(data)
         return self._send_json({"task": task})
 
@@ -534,6 +538,11 @@ class BoardHandler(BaseHTTPRequestHandler):
                     title = unique_task_title(data, title, exclude_id=task_id)
                     changes.append({"field": "title", "from": task.get("title", ""), "to": title})
                     task["title"] = title
+            if "workspace" in body:
+                workspace = self._clean(body.get("workspace"))
+                if workspace != task.get("workspace", ""):
+                    changes.append({"field": "workspace", "from": task.get("workspace", ""), "to": workspace})
+                    task["workspace"] = workspace
             if "goal" in body:
                 goal = self._clean_multiline(body.get("goal"))
                 if goal != task.get("goal", ""):
@@ -587,6 +596,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send_error_json(404, "任务不存在")
             add_log(data, "delete", task, snapshot={
                 "title": task.get("title", ""),
+                "workspace": task.get("workspace", ""),
                 "goal": task.get("goal", ""),
                 "note": task.get("note", ""),
                 "status": task.get("status", ""),

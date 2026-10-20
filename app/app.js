@@ -33,7 +33,7 @@
     progress: { label: "进展", cls: "t-update" },
     delete: { label: "删除", cls: "t-delete" }
   };
-  var FIELD_LABEL = { title: "标题", goal: "目标", note: "备注", status: "状态", priority: "优先级" };
+  var FIELD_LABEL = { title: "标题", workspace: "项目/工作区", goal: "目标", note: "备注", status: "状态", priority: "优先级" };
   // 日志类型全集（顺序即下拉中的展示顺序），"全部类型" 作为第一项表示全选
   var ALL_LOG_TYPES = Object.keys(LOG_TYPE_META);
   state.logTypes = ALL_LOG_TYPES.slice();
@@ -475,6 +475,7 @@
     if (log.type === "create") {
       var snap = log.snapshot || {};
       var parts = [];
+      if (snap.workspace) parts.push("项目/工作区：" + oneLine(snap.workspace));
       if (snap.goal) parts.push("目标：" + oneLine(snap.goal));
       if (snap.note) parts.push("备注：" + oneLine(snap.note));
       parts.push("初始状态：" + esc(snap.status || ""));
@@ -517,6 +518,7 @@
       '<div class="modal-head"><h2>新建任务</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
       '<label class="field"><span>标题 <em>*</em></span><input id="ntTitle" type="text" placeholder="任务标题（必填）" autocomplete="off"></label>' +
+      '<label class="field"><span>项目/工作区</span><input id="ntWorkspace" type="text" placeholder="工作区目录（可选）" autocomplete="off"></label>' +
       '<label class="field"><span>目标</span><textarea id="ntGoal" rows="3" placeholder="这个任务要达成什么？"></textarea></label>' +
       '<label class="field"><span>备注</span><textarea id="ntNote" rows="3" placeholder="补充说明（可选）"></textarea></label>' +
       '<label class="field"><span>状态</span><select id="ntStatus">' + options + '</select></label>' +
@@ -534,6 +536,7 @@
     if (!title) { toast("标题不能为空", true); return; }
     api("/api/tasks", "POST", {
       title: title,
+      workspace: val("ntWorkspace"),
       goal: val("ntGoal"),
       note: val("ntNote"),
       status: val("ntStatus")
@@ -557,6 +560,7 @@
       '<div class="modal-head"><h2>编辑任务</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
       '<label class="field"><span>标题 <em>*</em></span><input id="etTitle" type="text" value="' + esc(task.title) + '" autocomplete="off"></label>' +
+      '<label class="field"><span>项目/工作区</span><input id="etWorkspace" type="text" value="' + esc(task.workspace || "") + '" autocomplete="off"></label>' +
       '<label class="field"><span>目标</span><textarea id="etGoal" rows="3">' + esc(task.goal || "") + '</textarea></label>' +
       '<label class="field"><span>备注</span><textarea id="etNote" rows="3">' + esc(task.note || "") + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="etStatus">' + options.join("") + '</select></label>' +
@@ -574,6 +578,7 @@
     if (!title) { toast("标题不能为空", true); return; }
     api("/api/tasks/" + encodeURIComponent(id), "PATCH", {
       title: title,
+      workspace: val("etWorkspace"),
       goal: val("etGoal"),
       note: val("etNote"),
       status: val("etStatus")
@@ -648,6 +653,8 @@
       (statusDesc ? '<span class="status-desc-hint" title="' + esc(statusDesc) + '">' + esc(oneLine(statusDesc)) + '</span>' : "") +
       (task.archived ? '<span class="archived-tag">已归档</span>' : "") + '</div>' +
       priorityHtml +
+      '<section class="detail-section"><h4>项目/工作区</h4><p>' +
+      (task.workspace ? nl2br(task.workspace) : '<span class="empty-text">未填写</span>') + '</p></section>' +
       '<section class="detail-section"><h4>目标</h4><p>' +
       (task.goal ? nl2br(task.goal) : '<span class="empty-text">未填写</span>') + '</p></section>' +
       '<section class="detail-section"><h4>备注</h4><p>' +
