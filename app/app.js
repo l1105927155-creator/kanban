@@ -503,9 +503,10 @@
 
   // ---------- 弹窗 ----------
 
-  function openModal(html) {
+  function openModal(html, noAnim) {
     var root = document.getElementById("modalRoot");
-    root.innerHTML = '<div class="modal-overlay"><div class="modal">' + html + '</div></div>';
+    root.innerHTML = '<div class="modal-overlay"><div class="modal' + (noAnim ? " no-anim" : "") + '">' +
+      html + '</div></div>';
   }
 
   function closeModal() {
@@ -572,19 +573,26 @@
     return null;
   }
 
-  function openTaskForm(kind, id, values) {
-    if (kind === "edit") openEditModal(id, values);
-    else openNewTask(values);
+  function openTaskForm(kind, id, values, noAnim) {
+    if (kind === "edit") openEditModal(id, values, noAnim);
+    else openNewTask(values, noAnim);
   }
 
-  function loadServerDir(path) {
+  // 本机对话框关闭后直接把结果写回输入框：不重建弹窗，避免入场动画重播造成闪烁
+  function workspaceInputId() {
+    if (document.getElementById("ntWorkspace")) return "ntWorkspace";
+    if (document.getElementById("etWorkspace")) return "etWorkspace";
+    return "";
+  }
+
+  function loadServerDir(path, noAnim) {
     var url = "/api/fs/list" + (path ? "?path=" + encodeURIComponent(path) : "");
     api(url, "GET", undefined, { "X-Board-Request": "1" })
-      .then(function (data) { dirState = data; renderDirPicker(); })
+      .then(function (data) { dirState = data; renderDirPicker(noAnim); })
       .catch(function (err) { toast(err.message, true); });
   }
 
-  function renderDirPicker() {
+  function renderDirPicker(noAnim) {
     var d = dirState || { path: "", root: "", parent: null, atRoot: true, dirs: [] };
     var rows = d.dirs.map(function (item) {
       return '<button type="button" class="dir-row" data-action="enter-dir" data-path="' + esc(item.path) + '">' +
@@ -605,7 +613,7 @@
       '<div class="modal-foot">' +
       '<button class="btn" data-action="cancel-dir-pick">取消</button>' +
       '<button class="btn btn-primary" data-action="choose-dir">选择此目录</button>' +
-      '</div>');
+      '</div>', noAnim);
   }
 
   function browseServerDir() {
@@ -620,19 +628,20 @@
     dirPick.values.workspace = dirState.path;
     var form = dirPick;
     dirPick = null;
-    openTaskForm(form.kind, form.id, form.values);
+    openTaskForm(form.kind, form.id, form.values, true);
   }
 
   function cancelDirPick() {
     if (!dirPick) { closeModal(); return; }
     var form = dirPick;
     dirPick = null;
-    openTaskForm(form.kind, form.id, form.values);
+    openTaskForm(form.kind, form.id, form.values, true);
   }
 
   function browseLocalDir() {
     var form = currentTaskForm();
     if (!form) return;
+    var inputId = workspaceInputId();
     fetch(LOCAL_PICKER + "/pick", { method: "GET" })
       .then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -640,17 +649,16 @@
       })
       .then(function (data) {
         var path = (data && data.path) || "";
-        if (!path) { toast("已取消选择"); openTaskForm(form.kind, form.id, form.values); return; }
-        form.values.workspace = path;
-        openTaskForm(form.kind, form.id, form.values);
+        if (!path) { toast("已取消选择"); return; }
+        var input = inputId ? document.getElementById(inputId) : null;
+        if (input) { input.value = path; toast("已填入目录"); }
       })
       .catch(function () {
         toast("未检测到本机选目录助手，请先运行 tools/dir_picker.py", true);
-        openTaskForm(form.kind, form.id, form.values);
       });
   }
 
-  function openNewTask(prefill) {
+  function openNewTask(prefill, noAnim) {
     var p = prefill || {};
     var options = state.statuses.map(function (s, i) {
       var picked = p.status ? p.status === s : i === 0;
@@ -670,7 +678,7 @@
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
       '<button class="btn btn-primary" data-action="save-new-task">创建任务</button>' +
-      '</div>');
+      '</div>', noAnim);
     var titleInput = document.getElementById("ntTitle");
     if (titleInput) titleInput.focus();
   }
@@ -692,7 +700,7 @@
     }).catch(function (err) { toast(err.message, true); });
   }
 
-  function openEditModal(id, prefill) {
+  function openEditModal(id, prefill, noAnim) {
     var task = taskById(id);
     if (!task) return;
     var p = prefill || {};
@@ -722,7 +730,7 @@
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
       '<button class="btn btn-primary" data-action="save-edit-task" data-id="' + esc(id) + '">保存修改</button>' +
-      '</div>');
+      '</div>', noAnim);
     var titleInput = document.getElementById("etTitle");
     if (titleInput) titleInput.focus();
   }
@@ -1496,7 +1504,7 @@
       case "add-priority": addPriorityRow(); break;
       case "browse-server-dir": browseServerDir(); break;
       case "browse-local-dir": browseLocalDir(); break;
-      case "enter-dir": loadServerDir(el.getAttribute("data-path") || ""); break;
+      case "enter-dir": loadServerDir(el.getAttribute("data-path") || "", true); break;
       case "choose-dir": chooseDir(); break;
       case "cancel-dir-pick": cancelDirPick(); break;
       case "delete-priority": deletePriorityRow(el.getAttribute("data-name") || ""); break;

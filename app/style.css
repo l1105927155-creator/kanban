@@ -488,6 +488,9 @@ body {
   to { transform: scale(1); opacity: 1; }
 }
 
+/* 程序化重绘（如目录浏览翻页、选择后回到表单）不播入场动画，避免闪烁 */
+.modal.no-anim { animation: none; }
+
 .modal-head {
   display: flex;
   align-items: center;
