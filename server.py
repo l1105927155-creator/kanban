@@ -36,6 +36,8 @@ ALLOWED_HOSTS = {"127.0.0.1", "localhost", HOST}
 
 DEFAULT_STATUSES = ["待处理", "进行中", "等待中", "已完成"]
 
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
 # 是否记录“查看”日志：默认关闭以避免重复记录快速堆积；置为 True 可重新启用。
 # 说明：仅影响新产生的日志，历史查看日志仍可查询和清理。
 LOG_VIEWS = False
@@ -62,7 +64,8 @@ def gen_id(prefix):
 
 
 def default_data():
-    return {"version": 1, "statuses": list(DEFAULT_STATUSES), "tasks": [], "logs": []}
+    return {"version": 1, "statuses": list(DEFAULT_STATUSES), "statusColors": {},
+            "tasks": [], "logs": []}
 
 
 def save_data(data):
@@ -101,6 +104,13 @@ def load_data():
         descs = {}
     data["statusDescriptions"] = {
         str(k): ("" if v is None else str(v)) for k, v in descs.items()
+    }
+    colors = data.get("statusColors")
+    if not isinstance(colors, dict):
+        colors = {}
+    data["statusColors"] = {
+        str(k): str(v) for k, v in colors.items()
+        if k in data["statuses"] and isinstance(v, str) and COLOR_RE.match(v)
     }
     if not isinstance(data.get("tasks"), list):
         data["tasks"] = []
@@ -339,6 +349,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send_json({
                 "statuses": data["statuses"],
                 "statusDescriptions": data.get("statusDescriptions", {}),
+                "statusColors": data.get("statusColors", {}),
                 "tasks": data["tasks"],
                 "serverTime": now_iso(),
             })
@@ -387,6 +398,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._rename_status(body)
         if path == "/api/statuses/description":
             return self._set_status_description(body)
+        if path == "/api/statuses/color":
+            return self._set_status_color(body)
         if path == "/api/statuses/delete":
             return self._delete_status(body)
         return self._send_error_json(404, "接口不存在")
@@ -570,6 +583,24 @@ class BoardHandler(BaseHTTPRequestHandler):
                 save_data(data)
         return self._send_json({"ok": True, "name": name, "description": desc})
 
+    def _set_status_color(self, body):
+        """设置某个状态的主题色；传入空字符串表示恢复默认色。"""
+        name = self._clean(body.get("name"))
+        color = self._clean(body.get("color"))
+        if color and not COLOR_RE.match(color):
+            return self._send_error_json(400, "颜色格式应为 #RRGGBB")
+        with _lock:
+            data = load_data()
+            if name not in data["statuses"]:
+                return self._send_error_json(404, "状态不存在")
+            colors = data.setdefault("statusColors", {})
+            if color:
+                colors[name] = color.lower()
+            else:
+                colors.pop(name, None)
+            save_data(data)
+        return self._send_json({"ok": True, "name": name, "color": colors.get(name, "")})
+
     def _rename_status(self, body):
         old = self._clean(body.get("from"))
         new = self._clean(body.get("to"))
@@ -588,6 +619,9 @@ class BoardHandler(BaseHTTPRequestHandler):
             descs = data.setdefault("statusDescriptions", {})
             if old in descs:
                 descs[new] = descs.pop(old)
+            colors = data.setdefault("statusColors", {})
+            if old in colors:
+                colors[new] = colors.pop(old)
             renamed = 0
             ts = now_iso()
             for task in data["tasks"]:
@@ -614,6 +648,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send_error_json(409, "至少需要保留一个状态")
             data["statuses"].remove(name)
             data.get("statusDescriptions", {}).pop(name, None)
+            data.get("statusColors", {}).pop(name, None)
             save_data(data)
         return self._send_json({"statuses": data["statuses"]})
 
@@ -660,6 +695,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "version": data.get("version", 1),
                 "statuses": data["statuses"],
                 "statusDescriptions": data.get("statusDescriptions", {}),
+                "statusColors": data.get("statusColors", {}),
                 "tasks": tasks,
                 "logs": logs,
             }

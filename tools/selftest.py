@@ -183,10 +183,24 @@ def main():
     tmp_status2 = tmp_status + "-改名"
     status, data = req("POST", "/api/statuses", {"name": tmp_status})
     check("新增状态", status == 200 and tmp_status in data.get("statuses", []), data)
+    status, data = req("POST", "/api/statuses/color", {"name": tmp_status, "color": "#123abc"})
+    check("设置状态主题色", status == 200 and data.get("color") == "#123abc", (status, data))
+    status, data = req("GET", "/api/state")
+    check("状态主题色随状态返回",
+          data.get("statusColors", {}).get(tmp_status) == "#123abc", data.get("statusColors"))
+    status, data = req("POST", "/api/statuses/color", {"name": tmp_status, "color": "#12"})
+    check("非法颜色被拒绝(400)", status == 400, (status, data))
     status, data = req("POST", "/api/statuses/rename", {"from": tmp_status, "to": tmp_status2})
     check("重命名状态", status == 200 and tmp_status2 in data.get("statuses", []), data)
+    status, data = req("GET", "/api/state")
+    check("重命名后主题色跟随",
+          data.get("statusColors", {}).get(tmp_status2) == "#123abc"
+          and tmp_status not in data.get("statusColors", {}), data.get("statusColors"))
     status, data = req("POST", "/api/statuses/delete", {"name": tmp_status2})
     check("删除未使用状态", status == 200 and tmp_status2 not in data.get("statuses", []), data)
+    status, data = req("GET", "/api/state")
+    check("删除状态后主题色一并清除",
+          tmp_status2 not in data.get("statusColors", {}), data.get("statusColors"))
 
     # 11. 删除使用中的状态应被拒绝
     status, data = req("POST", "/api/tasks", {"title": "自检任务B-" + STAMP, "status": "等待中"})

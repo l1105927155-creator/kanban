@@ -773,3 +773,77 @@ body {
   box-shadow: 0 0 0 3px rgba(47, 111, 237, .14);
   outline: none;
 }
+
+/* ---------- 调色盘（状态 / 优先级） ---------- */
+
+.color-wrap { position: relative; flex: none; display: flex; }
+
+.color-chip {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: pointer;
+}
+.color-chip:hover,
+.color-chip.open { box-shadow: 0 0 0 2px var(--accent); }
+
+.color-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 176px;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+}
+
+.color-swatch {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.color-swatch:hover { border-color: var(--text-secondary); }
+.color-swatch.active { border-color: var(--text); }
+
+.color-custom {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.color-custom input[type="color"] {
+  flex: 1;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.color-reset {
+  grid-column: 1 / -1;
+  padding: 4px 0;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.color-reset:hover { background: #f7f8fa; color: var(--text); }

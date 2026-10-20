@@ -5,6 +5,7 @@
   var state = {
     statuses: [],
     statusDescriptions: {}, // 状态名 -> 说明文字（可在状态管理中编辑）
+    statusColors: {},       // 状态名 -> 自定义主题色（#rrggbb，空表示默认色）
     tasks: [],
     logs: [],
     view: "board",   // board | archive | logs
@@ -81,6 +82,11 @@
     return STATUS_COLORS[index % STATUS_COLORS.length];
   }
 
+  // 状态主题色：优先使用自定义色，未设置时按状态顺序取默认色
+  function statusColor(name, index) {
+    return state.statusColors[name] || colorFor(index < 0 ? 0 : index);
+  }
+
   function val(id) {
     var el = document.getElementById(id);
     return el ? el.value : "";
@@ -125,6 +131,7 @@
   function applyServerData(results) {
     state.statuses = results[0].statuses || [];
     state.statusDescriptions = results[0].statusDescriptions || {};
+    state.statusColors = results[0].statusColors || {};
     state.tasks = results[0].tasks || [];
     state.logs = results[1].logs || [];
     if (results[2] && results[2].rev != null) lastRev = results[2].rev;
@@ -224,8 +231,8 @@
         ? '<div class="column-desc" title="' + esc(desc) + '">' + esc(oneLine(desc)) + '</div>'
         : "";
       return '<section class="column' + (expanded ? " expanded" : "") + '" data-status="' + esc(name) + '">' +
-        '<header class="column-head"><span class="dot" style="background:' + colorFor(index) + '"></span>' +
-        '<span class="column-name">' + esc(name) + '</span>' +
+        '<header class="column-head"><span class="dot" style="background:' + statusColor(name, index) + '"></span>' +
+        '<span class="column-name" style="color:' + statusColor(name, index) + '">' + esc(name) + '</span>' +
         '<span class="column-count">' + list.length + '</span>' + expandBtn + '</header>' +
         descHtml +
         '<div class="column-body">' + body + '</div>' +
@@ -601,8 +608,8 @@
       '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
       '<h3 class="detail-title">' + esc(task.title) + '</h3>' +
-      '<div class="detail-status"><span class="dot" style="background:' + colorFor(statusIndex < 0 ? 0 : statusIndex) + '"></span>' +
-      '<span>' + esc(task.status) + '</span>' +
+      '<div class="detail-status"><span class="dot" style="background:' + statusColor(task.status, statusIndex) + '"></span>' +
+      '<span style="color:' + statusColor(task.status, statusIndex) + ';font-weight:600">' + esc(task.status) + '</span>' +
       (statusDesc ? '<span class="status-desc-hint" title="' + esc(statusDesc) + '">' + esc(oneLine(statusDesc)) + '</span>' : "") +
       (task.archived ? '<span class="archived-tag">已归档</span>' : "") + '</div>' +
       '<section class="detail-section"><h4>目标</h4><p>' +
@@ -668,17 +675,72 @@
   // ---------- 状态管理（草稿式批量保存） ----------
 
   // 弹窗内所有修改先记入草稿，点击「完成」时一次性保存；中途关闭会提示是否保存
-  var statusDraft = [];    // [{orig, name, desc, descOrig}]，orig 为打开时的名称（新增行为 ""）
+  var statusDraft = [];    // [{orig, name, desc, descOrig, color, colorOrig}]，orig 为打开时的名称（新增行为 ""）
   var statusDeleted = {};  // 待删除的状态名 -> true（保存时才真正删除）
   var statusOrigDesc = {}; // 打开弹窗时的说明快照（状态名 -> 说明），用于判断说明是否被修改
+  var statusOrigColor = {}; // 打开弹窗时的主题色快照（状态名 -> 颜色）
   var statusDirty = false; // 是否有未保存的修改
+  var colorPicker = null;  // 当前展开调色盘的目标：{kind:"status"|"priority", index}
+
+  // 调色盘预设色（与看板默认状态色一致）
+  var COLOR_PRESETS = STATUS_COLORS.slice();
+
+  // ---------- 调色盘（状态 / 优先级共用） ----------
+
+  function presetColor(index) {
+    return COLOR_PRESETS[index % COLOR_PRESETS.length];
+  }
+
+  function colorChipHtml(kind, index, color) {
+    var shown = color || presetColor(index);
+    var open = colorPicker && colorPicker.kind === kind && colorPicker.index === index;
+    return '<div class="color-wrap">' +
+      '<button type="button" class="color-chip' + (open ? " open" : "") + '" data-action="toggle-color"' +
+      ' data-target="' + kind + '" data-index="' + index + '" style="background:' + esc(shown) + '" title="主题色"></button>' +
+      (open ? colorPaletteHtml(kind, index, color) : "") +
+      '</div>';
+  }
+
+  function colorPaletteHtml(kind, index, color) {
+    var current = (color || "").toLowerCase();
+    var swatches = COLOR_PRESETS.map(function (c) {
+      return '<button type="button" class="color-swatch' + (current === c.toLowerCase() ? " active" : "") + '"' +
+        ' data-action="pick-color" data-target="' + kind + '" data-index="' + index + '" data-color="' + c + '"' +
+        ' style="background:' + c + '" title="' + c + '"></button>';
+    }).join("");
+    return '<div class="color-pop">' + swatches +
+      '<label class="color-custom">自定义' +
+      '<input type="color" class="color-input" data-target="' + kind + '" data-index="' + index + '"' +
+      ' value="' + esc(color || presetColor(index)) + '"></label>' +
+      '<button type="button" class="color-reset" data-action="pick-color" data-target="' + kind +
+      '" data-index="' + index + '" data-color="">恢复默认</button>' +
+      '</div>';
+  }
+
+  function toggleColorPicker(kind, index) {
+    syncStatusDraftFromDom();
+    var open = colorPicker && colorPicker.kind === kind && colorPicker.index === index;
+    colorPicker = open ? null : { kind: kind, index: index };
+    renderStatusManager();
+  }
+
+  function pickColor(kind, index, color) {
+    syncStatusDraftFromDom();
+    var item = statusDraft[index];
+    if (!item) return;
+    item.color = color;
+    statusDirty = true;
+    colorPicker = null;
+    renderStatusManager();
+  }
 
   function statusManagerRowsHtml() {
-    return statusDraft.map(function (item) {
+    return statusDraft.map(function (item, index) {
       var used = state.tasks.filter(function (t) { return t.status === item.name; }).length;
-      return '<div class="status-row status-row-full" data-orig="' + esc(item.orig) + '">' +
+      return '<div class="status-row status-row-full" data-orig="' + esc(item.orig) + '" data-color="' + esc(item.color) + '">' +
         '<div class="status-row-top">' +
-        '<input type="text" class="status-name-input" value="' + esc(item.name) + '" autocomplete="off">' +
+        '<input type="text" class="status-name-input" value="' + esc(item.name) + '" autocomplete="off" style="color:' + esc(item.color || colorFor(index)) + '">' +
+        colorChipHtml("status", index, item.color) +
         '<span class="usage">' + used + ' 个任务</span>' +
         '<button class="btn btn-sm btn-danger-ghost" data-action="delete-status" data-name="' + esc(item.name) + '">删除</button>' +
         '</div>' +
@@ -691,7 +753,7 @@
     openModal(
       '<div class="modal-head"><h2>状态管理</h2><button class="icon-btn" data-action="close-status-mgmt">×</button></div>' +
       '<div class="modal-body">' +
-      '<p class="hint">可自由新增、重命名、删除状态，并为每种状态填写简短说明（会展示在看板列标题和任务详情中）。所有修改在点击「完成」后统一保存；删除操作也需保存后生效。</p>' +
+      '<p class="hint">可自由新增、重命名、删除状态，并为每种状态填写简短说明、选择主题色（右侧调色盘，作用于状态名文字与圆点；选「恢复默认」则跟随默认配色）。所有修改在点击「完成」后统一保存；删除操作也需保存后生效。</p>' +
       '<div class="status-rows">' + statusManagerRowsHtml() + '</div>' +
       '<div class="status-add"><input id="newStatusName" type="text" placeholder="新状态名称，回车或点击添加" autocomplete="off">' +
       '<button class="btn" data-action="add-status">添加</button></div>' +
@@ -702,12 +764,16 @@
   function openStatusManager() {
     statusDraft = state.statuses.map(function (name) {
       var desc = state.statusDescriptions[name] || "";
-      return { orig: name, name: name, desc: desc, descOrig: desc };
+      var color = state.statusColors[name] || "";
+      return { orig: name, name: name, desc: desc, descOrig: desc, color: color, colorOrig: color };
     });
     statusDeleted = {};
     statusOrigDesc = {};
+    statusOrigColor = {};
+    colorPicker = null;
     state.statuses.forEach(function (name) {
       statusOrigDesc[name] = state.statusDescriptions[name] || "";
+      statusOrigColor[name] = state.statusColors[name] || "";
     });
     statusDirty = false;
     renderStatusManager();
@@ -732,6 +798,8 @@
         orig: orig, name: name,
         desc: descInput ? descInput.value.trim() : "",
         descOrig: statusOrigDesc[orig] || "",
+        color: row.getAttribute("data-color") || "",
+        colorOrig: statusOrigColor[orig] || "",
       });
     }
   }
@@ -753,7 +821,8 @@
     if (name in statusDeleted) {
       delete statusDeleted[name];
       var desc = statusOrigDesc[name] || "";
-      statusDraft.push({ orig: name, name: name, desc: desc, descOrig: desc });
+      var color = statusOrigColor[name] || "";
+      statusDraft.push({ orig: name, name: name, desc: desc, descOrig: desc, color: color, colorOrig: color });
       statusDirty = true;
       renderStatusManager();
       toast("已恢复状态「" + name + "」");
@@ -762,7 +831,7 @@
     var exists = statusDraft.some(function (item) { return item.name === name; }) ||
       state.statuses.indexOf(name) >= 0;
     if (exists) { toast("状态名称已存在", true); return; }
-    statusDraft.push({ orig: "", name: name, desc: "", descOrig: "" });
+    statusDraft.push({ orig: "", name: name, desc: "", descOrig: "", color: "", colorOrig: "" });
     statusDirty = true;
     renderStatusManager();
   }
@@ -836,6 +905,11 @@
       if (item.desc !== item.descOrig) {
         steps.push(function () {
           return api("/api/statuses/description", "POST", { name: item.name, description: item.desc });
+        });
+      }
+      if ((item.color || "") !== (item.colorOrig || "")) {
+        steps.push(function () {
+          return api("/api/statuses/color", "POST", { name: item.name, color: item.color || "" });
         });
       }
     });
@@ -1023,6 +1097,15 @@
     var typeDropdown = document.getElementById("logTypeDropdown");
     if (typeDropdown && target && !typeDropdown.contains(target)) closeLogTypeMenu();
 
+    // 点击调色盘以外的空白区域时收起调色盘（不拦截带动作的按钮点击）
+    if (colorPicker && target && target.closest && !target.closest(".color-wrap") &&
+        !target.closest("[data-action]") && document.querySelector("#modalRoot .status-rows")) {
+      syncStatusDraftFromDom();
+      colorPicker = null;
+      renderStatusManager();
+      return;
+    }
+
     var tab = target.closest ? target.closest(".tab") : null;
     if (tab) {
       switchView(tab.getAttribute("data-view"));
@@ -1056,6 +1139,8 @@
       case "toggle-log-types": toggleLogTypeMenu(); break;
       case "close-modal": closeModal(); break;
       case "add-status": addStatusRow(); break;
+      case "toggle-color": toggleColorPicker(el.getAttribute("data-target"), parseInt(el.getAttribute("data-index"), 10)); break;
+      case "pick-color": pickColor(el.getAttribute("data-target"), parseInt(el.getAttribute("data-index"), 10), el.getAttribute("data-color") || ""); break;
       case "delete-status": openDeleteStatusConfirm(el.getAttribute("data-name") || ""); break;
       case "confirm-delete-status-row": confirmDeleteStatusRow(el.getAttribute("data-name") || ""); break;
       case "back-to-status-mgmt": renderStatusManager(); break;
@@ -1071,6 +1156,10 @@
     if (box && box.type === "checkbox" &&
         (box.hasAttribute("data-logtype-all") || box.hasAttribute("data-logtype"))) {
       applyLogTypeChange(box);
+      return;
+    }
+    if (box && box.classList && box.classList.contains("color-input")) {
+      pickColor(box.getAttribute("data-target"), parseInt(box.getAttribute("data-index"), 10), box.value);
       return;
     }
     if (box && box.id === "logTimeFilter") {
