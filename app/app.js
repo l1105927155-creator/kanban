@@ -181,6 +181,54 @@
       .then(function () { pollBusy = false; });
   }
 
+  // ---------- 窗口置顶 ----------
+  // 窗口能力由本机桌面壳提供；普通浏览器隐藏置顶按钮。
+
+  var pinBusy = false;
+
+  function renderPinButton(topmost) {
+    var btn = document.getElementById("pinBtn");
+    if (!btn) return;
+    btn.classList.toggle("is-on", !!topmost);
+    btn.setAttribute("aria-pressed", topmost ? "true" : "false");
+    btn.title = topmost ? "取消窗口置顶" : "将窗口钉在最上层";
+    var label = btn.querySelector(".pin-label");
+    if (label) label.textContent = topmost ? "已置顶" : "置顶";
+  }
+
+  function syncPinState() {
+    var btn = document.getElementById("pinBtn");
+    if (!btn) return;
+    var bridge = window.pywebview && window.pywebview.api;
+    if (!bridge) { btn.hidden = true; return Promise.resolve(); }
+    return bridge.get_state().then(function (res) {
+      btn.hidden = !(res && res.supported);
+      if (res && res.supported) renderPinButton(res.topmost);
+    }).catch(function () { btn.hidden = true; });
+  }
+
+  function toggleTopmost() {
+    var btn = document.getElementById("pinBtn");
+    if (!btn || pinBusy) return;
+    var next = !btn.classList.contains("is-on");
+    pinBusy = true;
+    btn.disabled = true;
+    var bridge = window.pywebview && window.pywebview.api;
+    Promise.resolve().then(function () {
+      if (!bridge) throw new Error("桌面窗口尚未就绪");
+      return bridge.set_topmost(next);
+    }).then(function (res) {
+      renderPinButton(res.topmost);
+      toast(res.topmost ? "窗口已置顶" : "已取消置顶");
+    }).catch(function (err) {
+      toast(err.message, true);
+      syncPinState();
+    }).then(function () {
+      pinBusy = false;
+      btn.disabled = false;
+    });
+  }
+
   // ---------- Toast ----------
 
   function toast(message, isError) {
@@ -1481,6 +1529,7 @@
 
     switch (action) {
       case "new-task": openNewTask(); break;
+      case "toggle-topmost": toggleTopmost(); break;
       case "save-new-task": saveNewTask(); break;
       case "manage-statuses": openStatusManager(); break;
       case "export-data": exportData(); break;
@@ -1573,10 +1622,12 @@
       render();
     });
     refresh();
+    window.addEventListener("pywebviewready", syncPinState);
+    syncPinState();
     setInterval(pollTick, POLL_INTERVAL);
     // 页面重新可见时立即检查一次，避免后台挂起期间的更新被延迟到下一个周期
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden) pollTick();
+      if (!document.hidden) { pollTick(); syncPinState(); }
     });
   }
 

@@ -17,7 +17,7 @@
 | 后端 | Python 标准库 `ThreadingHTTPServer` | 本机 HTTP API、任务及日志业务逻辑 |
 | 数据层 | 本地 `data.json` | 任务、状态和操作历史的持久化 |
 | MCP 适配层 | Python、MCP SDK、stdio | 向 Codex 等 Agent 提供任务工具，并复用后端 HTTP API |
-| Windows 启动器 | VBScript | 启动/复用后端，再以已安装的网页应用窗口打开页面（任务栏为高清图标）；未安装时回退为 Chrome/Edge 的 `--app` 应用窗口 |
+| Windows 启动器 | VBScript | 启动/复用后端，再以本机 pywebview / WebView2 桌面窗口加载本机页面，原生图标和置顶由桌面壳管理 |
 
 ```text
 浏览器（普通网页 / --app 独立窗口）      Codex 等 Agent
@@ -48,7 +48,7 @@ py server.py
 
 Windows 也可以双击项目中的 `launch_board.vbs` 启动并打开应用窗口。启动器会尝试复用已运行的看板服务；关闭浏览器窗口不等于停止后台服务。
 
-启动器会先启动/复用服务，再打开看板窗口：若已在 Chrome 中把本页「安装为网页应用」，则直接以该网页应用窗口打开（任务栏图标取自 manifest 的 192/256 大图，清晰不糊）；否则回退为 `--app` 应用窗口（其任务栏图标取自 favicon，Chromium 上限 32px，高 DPI 下会发糊）。网页应用的来源固定为 `http://127.0.0.1:8737`，因此服务端口顺延时只能走回退路径。
+启动器会先确认远程服务可用（配置 remote-url.txt 时），或启动/复用本地服务，再打开桌面窗口。无需安装 Chrome 网页应用；桌面依赖及图标说明见文末「本机桌面前端」。
 
 ## 工作区目录选择
 
@@ -128,6 +128,18 @@ tools/               测试及辅助脚本（含本机选目录助手 dir_picker
 
 更多日常操作及故障排查见 [使用说明](使用说明.md)。
 
+## MCP 调用体积优化
+
+续办任务优先通过 `task_brief(title)` 按完整标题精确定位；已知 ID 直接 `get_task`，两者均读取完整目标、备注及全部有效历史，不截断进展。`list_tasks` 用于系列查询，默认摘要并分页，`detail=True` 显式读取完整任务字段；看板状态和优先级通过 `get_board_config` 读取。
+
+写入返回精简确认，进展可与同一时点的状态变化原子提交；可选 request_id 支持跨重启去重。进展只简短记录阶段结果、关键结论变化、阻塞和验收，避免琐碎流水账。历史数据不裁剪或改写。
+
+后端新增 `GET /api/config`、`GET /api/tasks`（筛选/分页）、`GET /api/tasks/{id}?include_logs=1`（完整有效历史），以及 `/api/logs?taskId=…` 定向查询；现有 Web 接口默认返回兼容。进度 POST 可选 status、request_id，先全部验证再一次保存。后端仍使用 JSON 文件存储，定向查询减少传输，不代表避免全文件读取。
+
+真实 stdio 集成测试：`python tools/test_mcp.py --snapshot data.json`，仅操作临时数据副本并确认隔离模式。现有 selftest、test_lan 也明确开启隔离，不随根目录 remote-url.txt 转发到实际后端。运行测试时不要传生产服务地址给 selftest。
+
+远端部署需先更新实际后端，再重启 MCP 连接加载新工具；本地源代码更新不会自动部署到远端。详细接口、去重及测试说明见 [MCP 文档](mcp/README.md)。返回体节省不直接等于模型账单节省。
+
 
 ## 局域网后端（Linux / Windows）
 
@@ -152,3 +164,11 @@ MCP 本身保持 stdio，无须额外开放 MCP 网络端口；工具通过局�
 回退时先停远端并把最新 data.json 复制回本机，再移除 remote-url.txt，避免丢失迁移后写入。
 
 本机保留的 127.0.0.1 服务在配置 remote-url.txt 后仅转发请求，不再写入本机 data.json；旧书签和已启动的 MCP 也访问远端同一份数据。197 的用户级 task-board.service 已设置开机运行（Linger=yes），可通过 systemctl --user status/restart task-board.service 管理。
+
+## 本机桌面前端
+
+安装 `py -m pip install -r requirements-desktop.txt` 及 WebView2 Runtime 后，双击 `launch_board.vbs`。
+`shell.py` 在回环地址提供本机 `app/` 页面，将 `/api/` 请求转发至 `remote-url.txt` 配置的服务；197 无需部署本次前端改动。
+置顶通过 pywebview 桥操作当前原生窗口，不调用远程窗口控制接口。普通浏览器中隐藏置顶按钮。
+窗口图标通过 WinForms 原生 ICO 解码加载，优先使用 `%LOCALAPPDATA%\TaskBoard\app-icon.ico`。
+启动错误写入 `shell-error.log` 并弹窗显示。独立测试：`py tools/test_desktop.py`。

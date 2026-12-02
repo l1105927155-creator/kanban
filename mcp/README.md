@@ -71,20 +71,31 @@ dsh plugin --profile desktop add dsh-mcp-connector
 
 ## 工具
 
-- `list_tasks(keyword, status, include_archived)`：查询和筛选任务。
-- `get_task(task_id)`：获取任务完整信息和该任务的所有操作日志。
+- `task_brief(title, include_archived=False)`：按用户提供的完整标题精确定位，一次读取完整任务和全部有效历史；不自动降级为模糊检索。归档任务需显式开启 include_archived。
+- `list_tasks(keyword, status, include_archived, limit=20, cursor="", detail=False)`：用于明确要求的系列检索/多任务列表；默认仅回 id、title、status、priority、workspace、updatedAt。返回 total 与 nextCursor；续页时保持筛选和 limit 不变，数据变化后从第一页重查。detail=True 返回完整任务字段，仍分页。limit 范围 1–100。
+- `get_task(task_id)`：已知 ID 时直接读取完整目标、备注、字段及全部有效历史，不必先列举任务。续办和归档恢复均不截断历史；仅排除纯 view 事件，保留创建、进展、变更前后值、归档/恢复等内容。日志按新到旧排列，logCount 为全部有效日志数。
+- `get_board_config()`：读取实际状态、状态说明和优先级选项，不硬编码默认状态名。
 - `create_task(title, goal, note, status, priority, workspace)`：创建任务。
-- `update_task(task_id, title, goal, note, status, priority, workspace)`：只更新指定字段，可变更状态与优先级。
-- `add_progress(task_id, text)`：记录简短进展、问题结论或验收结果，不覆盖任务备注。
+- `update_task(task_id, title, goal, note, status, priority, workspace)`：只更新指定字段，可变更状态与优先级；goal/note 仅在用户明确要求时修改。
+- `add_progress(task_id, text, status=None, request_id="")`：简短记录阶段成果、结论变化、阻塞或验收结果；可同时原子变更状态，不覆盖备注。开始执行和出现阻塞时及时更新状态，不将它们延迟到最终成果上报。
+- `set_status_description(name, description)`：修改状态说明，空字符串清除。
+
+写入成功只回精简确认，不再回显整条任务/日志。create_task 返回 task_id 及实际 title/status/priority/workspace/updatedAt（重名标题可能自动调整）；update_task 返回 changed、传入字段的服务端 values 与 updatedAt；add_progress 返回 task_id/log_id/at/status。错误以 MCP isError 传递。
+
+成功响应同时提供一致的 structuredContent 与紧凑 JSON TextContent，避免 JSON 字符串被二次包装；客户端是否重复注入这两份表示需由该客户端验证，不能按网络字节直接换算模型费用。
+
+request_id 为可选的不超过 128 字符的请求标识。同一次进度提交需要重试时复用它；不同请求用不同标识。后端将请求摘要及短确认持久化到 data.json 的 progressRequests 元数据中，重启后仍去重；同一标识用于不同内容返回冲突，不自动重试。恢复较旧备份会回退去重记录。原子合并先验证全部字段，再一次保存；非法状态不会只写进度或只改状态。
 
 ## 记录原则
 
 看板用于了解任务**做了什么、当前状态、下一步是什么**，而非存放 Agent 的完整工作报告。
 
 - **目标（goal）**：预期成果；**备注（note）**：长期有效的背景、约束、注意事项。不要不断将阶段进展追加到备注中。
+- **严禁篡改任务的需求（goal）与备注（note）**：仅用户明确要求时方可修改；不擅自改写、补充、删减，也不以新进展或新背景覆盖既有内容。
 - **进展（add_progress）**：优先一句话描述实际成果、关键发现或阻塞；必要时说明下一步。例：「已建立旧版行为基线，进入运行时重构」「已修复开机自启状态异常，待实机验收」。
 - 默认省略本地路径、文件列表、提交编号、命令、测试条数、详细技术方案及排查过程。这些信息应留在代码仓库、测试报告或 Agent 会话；仅当它们是后续决策或交接的必要依据时才写入。
 - 关键结论发生变化、发现需要用户处理的阻塞、验收未通过时，应明确记录；不为凑日志而记录每一个操作步骤。
+- 仅在阶段成果、关键结论变化、阻塞和验收时记录，不为每次命令、文件修改或测试单独写进展。
 - 仅约束 Agent 的记录方式，不裁剪用户主动填写的内容，也不改写历史数据。
 
 工具不会主动监控任务或在后台执行编码工作；需要由 Codex 或 DSH 会话发起调用。
@@ -115,6 +126,26 @@ TASK_BOARD_DATA_DIR 可指定数据目录。显式指定端口时，占用会报
 远端不可用时明确报错，不自动启动本机后端，避免产生两份数据。
 MCP 本身保持 stdio，无须额外开放 MCP 网络端口；工具通过局域网 HTTP API 操作同一个后端。
 已有 MCP 进程需重启后载入新代码；仅修改 URL 文件时每次调用都会重新读取。
+
+更新本次后端与 MCP 代码时，应先更新实际运行的后端，再重启 MCP 连接；旧后端不提供新增查询接口，不能只替换客户端。客户端若另外保存了“先 list 再 get”的规则，也应改成完整标题优先 task_brief、已知 ID 直接 get_task。已开始的会话可能仍持有旧工具清单，新会话验证新工具可见后使用。
+
+## 隔离验证
+
+使用安装了本项目 MCP SDK 的同一 Python：
+
+```powershell
+python tools/test_mcp.py --snapshot data.json --report mcp-test-result.json
+python tools/selftest.py
+python tools/test_logs.py
+python tools/test_titles.py
+python tools/test_lan.py
+```
+
+test_mcp.py 只读源文件，复制到随机临时目录，启动随机 loopback 端口的独立 HTTP 后端，再通过真实 MCP stdio ClientSession 执行 initialize、tools/list、tools/call；不使用现有生产 MCP 连接，不接受生产服务 URL。源文件不存在时使用空数据；可传脱敏快照。测试验证完整历史、精确标题、分页、合并写入、错误与跨重启去重，并比较源文件与连接配置哈希。临时进程和数据自动清理，报告只含检查名称与统计量。
+
+TASK_BOARD_ISOLATED=1 为显式测试隔离开关：后端必须设置独立 TASK_BOARD_DATA_DIR，忽略项目 remote-url.txt；MCP 必须显式指定带端口的 http://127.0.0.1 TASK_BOARD_URL，不扫描/自动启动或回退到生产连接。测试先确认 health.isolated 后才执行写入。日常运行不要设置该开关。
+
+需要排查调用延迟时，可对 MCP 进程设置 TASK_BOARD_TRACE=1，在 stderr 输出地址定位和 HTTP 耗时；不记录请求正文或查询关键词，不污染 stdio 协议。该计时不覆盖客户端排队与模型生成。
 
 迁移前备份原 data.json，停止旧后端写入，将完整数据文件复制到远端数据目录，再切换客户端。
 回退时先停远端并把最新 data.json 复制回本机，再移除 remote-url.txt，避免丢失迁移后写入。

@@ -2,8 +2,7 @@ Option Explicit
 ' 个人任务看板 - 启动器
 ' 逻辑：服务启动时会把端口写入 port.txt；启动器直接读取该文件，无需扫描端口段。
 '       未运行则用 pyw 无窗口启动 server.py，等端口文件出现且可用后打开看板。
-'       优先以已安装的「个人任务看板」网页应用窗口打开（任务栏图标走 manifest
-'       高清图标）；未安装或端口顺延时回退为 --app 应用窗口。
+'       使用本机桌面前端打开页面，窗口图标和置顶由本机负责。
 
 Dim fso, sh, appDir, portFile, baseUrl
 
@@ -113,50 +112,36 @@ Function IsBoardUp(base)
   On Error GoTo 0
 End Function
 
+' 以 pyw 静默拉起桌面壳；返回是否成功启动 launcher（脚本内部错误会自行弹窗提示）。
+Function RunShell(shellPy, url)
+  Dim launched
+  RunShell = False
+  On Error Resume Next
+  sh.Run "pyw.exe """ & shellPy & """ """ & url & """", 1, False
+  launched = (Err.Number = 0)
+  Err.Clear
+  If Not launched Then
+    sh.Run "pythonw.exe """ & shellPy & """ """ & url & """", 1, False
+    launched = (Err.Number = 0)
+    Err.Clear
+  End If
+  On Error GoTo 0
+  RunShell = launched
+End Function
+
 Sub OpenApp(url)
-  Dim chrome, proxy, edge, profileDir, appId, appOrigin, args
-  chrome = "C:\Program Files\Google\Chrome\Application\chrome.exe"
-  proxy = "C:\Program Files\Google\Chrome\Application\chrome_proxy.exe"
-  edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-  ' 独立配置目录：只有一个未登录的配置，Chrome 不会再在窗口右上角叠加用户头像
-  ' 角标（紫色背景熊猫），同时也避开 favicon 缓存，避免沿用旧的低分辨率图标缓存。
-  profileDir = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\TaskBoard\chrome-profile"
+  Dim shellPy
 
-  ' 已安装的网页应用（Chrome「安装页面为应用」生成，开始菜单「Chrome 应用」里
-  ' 的「个人任务看板」）。它的窗口图标取自 manifest 里的 192/256 大图，所以任务栏
-  ' 图标清晰；而 --app 窗口的图标取自 favicon（Chromium 上限 32px），高 DPI 下
-  ' 必然发糊。下面两项在安装该应用时确定，其来源端口固定为 8737。
-  appId = "ifelkhjfjmpefpbmfpiobljbipibndab"
-  appOrigin = "http://127.0.0.1:8737"
-
-  ' 服务端口与网页应用来源一致、且该应用确实已安装时，以网页应用方式打开：这样
-  ' 双击桌面图标即可——先启动服务，再以清晰图标的窗口显示看板。
-  If url = (appOrigin & "/") Then
-    If fso.FolderExists(profileDir & "\Default\Web Applications\_crx_" & appId) Then
-      args = " --user-data-dir=""" & profileDir & """" & _
-             " --profile-directory=Default --app-id=" & appId & _
-             " --no-first-run --no-default-browser-check"
-      If fso.FileExists(proxy) Then
-        sh.Run """" & proxy & """" & args, 1, False
-        Exit Sub
-      End If
-      If fso.FileExists(chrome) Then
-        sh.Run """" & chrome & """" & args, 1, False
-        Exit Sub
-      End If
-    End If
+  ' 本机桌面前端负责窗口能力，失败时明确报错。
+  shellPy = fso.BuildPath(appDir, "shell.py")
+  If Not fso.FileExists(shellPy) Then
+    MsgBox "Missing desktop frontend: " & shellPy, 16, "Task Board"
+    Exit Sub
   End If
-
-  ' 回退：端口顺延（非 8737）或尚未安装网页应用时，仍以应用窗口打开。
-  args = " --app=" & url & " --user-data-dir=""" & profileDir & """" & _
-         " --no-first-run --no-default-browser-check --window-size=1480,920"
-  If fso.FileExists(chrome) Then
-    sh.Run """" & chrome & """" & args, 1, False
-  ElseIf fso.FileExists(edge) Then
-    sh.Run """" & edge & """" & args, 1, False
-  Else
-    sh.Run url, 1, False
+  If Not RunShell(shellPy, url) Then
+    MsgBox "Cannot start desktop frontend. Check Python installation.", 16, "Task Board"
   End If
+  Exit Sub
 End Sub
 ' ---------- 本机选目录助手 ----------
 

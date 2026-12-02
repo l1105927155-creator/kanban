@@ -17,3 +17,5 @@ backup/
 __pycache__/
 *.pyc
 remote-url.txt
+
+shell-error.log

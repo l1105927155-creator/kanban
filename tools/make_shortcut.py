@@ -45,10 +45,9 @@ def main():
         sys.exit(1)
 
     os.makedirs(ICON_DIR, exist_ok=True)
-    if os.path.isfile(ICON):
-        os.remove(ICON)
-    shutil.copy2(ICON_SRC, ICON)
-    print("图标副本已更新:", ICON)
+    if not os.path.isfile(ICON):
+        shutil.copy2(ICON_SRC, ICON)
+    print("使用应用图标:", ICON)
 
     wscript = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
                            "System32", "wscript.exe")
@@ -60,8 +59,15 @@ def main():
     sc.IconLocation = ICON + ",0"
     sc.Description = "个人任务看板 - 双击打开"
     sc.Save()
+    # 与桌面窗口共用应用身份，避免任务栏归入 Python/脚本宿主。
+    from win32com.propsys import propsys
+    store = propsys.SHGetPropertyStoreFromParsingName(LNK, None, 2)
+    key = propsys.PSGetPropertyKeyFromName("System.AppUserModel.ID")
+    store.SetValue(key, propsys.PROPVARIANTType("TaskBoard.Desktop"))
+    store.Commit()
+    del store
 
-    check = ws.CreateShortcut(LNK)
+    check = sc
     print("快捷方式已更新（原地保存，桌面位置不变）:", LNK)
     print("目标:", check.TargetPath)
     print("参数:", check.Arguments)

@@ -101,6 +101,18 @@ body {
 .btn-danger-ghost:hover { background: #fef3f2; }
 .btn-sm { padding: 3px 10px; font-size: 12.5px; }
 
+/* 置顶按钮：图钉 + 文本；置顶生效时用强调色标出 */
+.btn-pin { display: inline-flex; align-items: center; gap: 5px; }
+.btn-pin[hidden] { display: none; }
+.btn-pin svg {
+  width: 13px; height: 13px;
+  fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.btn-pin.is-on { color: var(--accent); border-color: #b9cdf7; background: #eef4ff; }
+.btn-pin.is-on:hover { background: #e4eeff; }
+.btn-pin:disabled { opacity: .6; cursor: default; }
+
 .icon-btn {
   border: none;
   background: transparent;

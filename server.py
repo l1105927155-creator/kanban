@@ -7,6 +7,8 @@
 """
 
 import datetime
+import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -17,11 +19,16 @@ import threading
 import urllib.request
 import urllib.error
 import uuid
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "app")
 DATA_DIR = os.environ.get("TASK_BOARD_DATA_DIR", APP_DIR)
+ISOLATED = os.environ.get("TASK_BOARD_ISOLATED") == "1"
+if ISOLATED and ("TASK_BOARD_DATA_DIR" not in os.environ or
+                 os.path.realpath(DATA_DIR) == os.path.realpath(APP_DIR)):
+    raise RuntimeError("隔离模式必须指定独立的 TASK_BOARD_DATA_DIR")
 DATA_FILE = os.path.join(DATA_DIR, "data.json")
 EXPORT_DIR = os.path.join(DATA_DIR, "backup")
 PORT_RANGE = [int(os.environ["TASK_BOARD_TEST_PORT"])] if "TASK_BOARD_TEST_PORT" in os.environ else list(range(8737, 8747))
@@ -221,6 +228,14 @@ def add_log(data, log_type, task, changes=None, snapshot=None):
     return entry
 
 
+def compact_log(entry):
+    """保留全部业务内容，省去所属任务的重复标识和标题；未知字段不丢弃。"""
+    result = {k: v for k, v in entry.items() if k not in ("taskId", "taskTitle")}
+    if entry.get("type") == "progress" and set(entry.get("snapshot", {})) == {"text"}:
+        result["text"] = result.pop("snapshot")["text"]
+    return result
+
+
 def remove_logs_by_ids(data, ids):
     """删除 id 在给定集合中的日志，返回删除条数。
 
@@ -233,6 +248,106 @@ def remove_logs_by_ids(data, ids):
     before = len(data["logs"])
     data["logs"] = [log for log in data["logs"] if log.get("id") not in wanted]
     return before - len(data["logs"])
+
+
+# ---------- 窗口置顶（仅 Windows 本机） ----------
+# 浏览器本身不提供置顶能力，只能由本机服务调用 Win32 接口调整看板窗口的 Z 序。
+# 桌面启动器打开的应用窗口标题固定为页面标题，据此定位窗口；优先取前台窗口，
+# 避免同时开了多个看板窗口时改错对象。
+
+BOARD_WINDOW_TITLE = "个人任务看板"
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
+
+_window_api = None
+_window_api_error = ""
+
+
+class _WindowApi:
+    """Win32 窗口操作的轻量封装；只在 Windows 上构造。"""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ctypes = ctypes
+        self.wintypes = wintypes
+        self.enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        u = self.user32
+        u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u.GetWindowTextLengthW.restype = ctypes.c_int
+        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.GetWindowTextW.restype = ctypes.c_int
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.IsWindowVisible.restype = wintypes.BOOL
+        u.EnumWindows.argtypes = [self.enum_proc, wintypes.LPARAM]
+        u.EnumWindows.restype = wintypes.BOOL
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        u.SetWindowPos.restype = wintypes.BOOL
+
+    def title(self, hwnd):
+        length = self.user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = self.ctypes.create_unicode_buffer(length + 1)
+        self.user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value
+
+    def is_topmost(self, hwnd):
+        return bool(self.user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)
+
+    def find_board(self):
+        """返回 (窗口句柄, 是否置顶)，找不到看板窗口时返回 None。"""
+        foreground = self.user32.GetForegroundWindow()
+        if foreground and self.title(foreground) == BOARD_WINDOW_TITLE:
+            return foreground, self.is_topmost(foreground)
+        found = []
+
+        def collect(hwnd, _param):
+            if self.user32.IsWindowVisible(hwnd) and self.title(hwnd) == BOARD_WINDOW_TITLE:
+                found.append(hwnd)
+                return False
+            return True
+
+        self.user32.EnumWindows(self.enum_proc(collect), 0)
+        if not found:
+            return None
+        return found[0], self.is_topmost(found[0])
+
+    def set_topmost(self, hwnd, enabled):
+        target = HWND_TOPMOST if enabled else HWND_NOTOPMOST
+        ok = self.user32.SetWindowPos(hwnd, self.wintypes.HWND(target), 0, 0, 0, 0,
+                                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        if not ok:
+            raise OSError(self.ctypes.get_last_error(), "SetWindowPos 调用失败")
+        return self.is_topmost(hwnd)
+
+
+def window_api():
+    """按需构造窗口操作对象；不支持的环境返回 None（接口降级为不可用）。"""
+    global _window_api, _window_api_error
+    if _window_api is not None:
+        return _window_api
+    if _window_api_error:
+        return None
+    if os.name != "nt":
+        _window_api_error = "仅 Windows 本机支持窗口置顶"
+        return None
+    try:
+        _window_api = _WindowApi()
+    except (AttributeError, OSError) as exc:
+        _window_api_error = "窗口控制不可用：%s" % exc
+    return _window_api
 
 
 class BoardServer(ThreadingHTTPServer):
@@ -277,7 +392,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             self._send_error_json(403, "客户端或访问地址不被允许")
             return False
         remote_file = os.path.join(APP_DIR, "remote-url.txt")
-        if HOST == "127.0.0.1" and os.path.isfile(remote_file):
+        if not ISOLATED and HOST == "127.0.0.1" and os.path.isfile(remote_file):
             self._proxy_remote(remote_file)
             return False
         return True
@@ -408,6 +523,35 @@ class BoardHandler(BaseHTTPRequestHandler):
             "truncated": len(dirs) > MAX_DIRS,
         })
 
+    # ---------- 窗口置顶 ----------
+
+    def _window_state(self):
+        """当前看板窗口的置顶状态；非本机访问或非 Windows 时标记为不支持。"""
+        if not ipaddress.ip_address(self.client_address[0]).is_loopback or window_api() is None:
+            return {"supported": False, "found": False, "topmost": False}
+        hit = window_api().find_board()
+        if hit is None:
+            return {"supported": True, "found": False, "topmost": False}
+        return {"supported": True, "found": True, "topmost": hit[1]}
+
+    def _set_topmost(self, body):
+        state = self._window_state()
+        if not state["supported"]:
+            return self._send_json({"supported": False, "found": False,
+                                    "topmost": False, "error": _window_api_error})
+        want = body.get("topmost")
+        if not isinstance(want, bool):
+            return self._send_error_json(400, "topmost 必须是 true 或 false")
+        api = window_api()
+        hit = api.find_board()
+        if hit is None:
+            return self._send_error_json(409, "未找到看板窗口：请通过桌面图标或应用窗口打开后再试")
+        try:
+            topmost = api.set_topmost(hit[0], want)
+        except OSError as exc:
+            return self._send_error_json(500, "窗口置顶失败：%s" % exc)
+        return self._send_json({"supported": True, "found": True, "topmost": topmost})
+
     # ---------- 静态文件 ----------
 
     def _serve_static(self, path):
@@ -437,7 +581,7 @@ class BoardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
-            return self._send_json({"ok": True, "app": "task-board", "time": now_iso()})
+            return self._send_json({"ok": True, "app": "task-board", "time": now_iso(), "isolated": ISOLATED})
         if path == "/api/state":
             with _lock:
                 data = load_data()
@@ -450,12 +594,38 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "tasks": data["tasks"],
                 "serverTime": now_iso(),
             })
+        if path == "/api/config":
+            with _lock:
+                data = load_data()
+            return self._send_json({k: data.get(k, {}) for k in
+                                    ("statuses", "statusDescriptions", "priorities")})
+        if path == "/api/tasks":
+            return self._list_tasks()
+        match = re.fullmatch(r"/api/tasks/([A-Za-z0-9_-]+)", path)
+        if match:
+            with _lock:
+                data = load_data()
+                task = find_task(data, match.group(1))
+                if task is None:
+                    return self._send_error_json(404, "任务不存在")
+                result = {"task": task}
+                if parse_qs(urlsplit(self.path).query).get("include_logs") == ["1"]:
+                    logs = [compact_log(e) for e in reversed(data["logs"])
+                            if e.get("taskId") == task["id"] and e.get("type") != "view"]
+                    result.update(logs=logs, logCount=len(logs))
+            return self._send_json(result)
         if path == "/api/logs":
             with _lock:
                 data = load_data()
-            return self._send_json({"logs": list(reversed(data["logs"]))})
+            query = parse_qs(urlsplit(self.path).query)
+            task_id = query.get("taskId", [""])[0]
+            logs = [e for e in reversed(data["logs"])
+                    if not task_id or e.get("taskId") == task_id]
+            return self._send_json({"logs": logs})
         if path == "/api/fs/list":
             return self._list_dirs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        if path == "/api/window":
+            return self._send_json(self._window_state())
         if path == "/api/rev":
             # 轻量接口：只返回修订标记，供前端轮询判断是否需要重新拉取数据
             with _lock:
@@ -491,6 +661,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._set_archive(m.group(1), False)
         if path == "/api/logs/cleanup":
             return self._cleanup_logs(body)
+        if path == "/api/window/topmost":
+            return self._set_topmost(body)
         if path == "/api/statuses":
             return self._add_status(body)
         if path == "/api/statuses/rename":
@@ -535,6 +707,52 @@ class BoardHandler(BaseHTTPRequestHandler):
 
     # ---------- 任务 ----------
 
+    def _list_tasks(self):
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        values = {key: query.get(key, [default])[0] for key, default in
+                  (("keyword", ""), ("status", ""), ("include_archived", "0"),
+                   ("exact", "0"), ("detail", "0"), ("limit", "20"))}
+        try:
+            limit = int(values["limit"])
+            if not 1 <= limit <= 100:
+                raise ValueError()
+        except ValueError:
+            return self._send_error_json(400, "limit 必须为 1–100 的整数")
+        scope = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+        with _lock:
+            data = load_data()
+            rev = data_rev()
+            offset = 0
+            cursor = query.get("cursor", [""])[0]
+            if cursor:
+                try:
+                    page = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+                    if (page["rev"] != rev or page["scope"] != scope):
+                        return self._send_error_json(409, "列表或筛选已变化，请从第一页重新查询")
+                    offset = page["offset"]
+                    if type(offset) is not int or offset < 0:
+                        raise ValueError()
+                except (ValueError, KeyError, TypeError, UnicodeError):
+                    return self._send_error_json(400, "无效的列表游标")
+            keyword = values["keyword"]
+            tasks = [t for t in data["tasks"] if
+                     (values["include_archived"] == "1" or not t.get("archived")) and
+                     (not values["status"] or t.get("status") == values["status"]) and
+                     (not keyword or (t.get("title", "") == keyword if values["exact"] == "1"
+                                      else keyword.casefold() in t.get("title", "").casefold()))]
+            tasks.sort(key=lambda t: t["id"])
+            total = len(tasks)
+            selected = tasks[offset:offset + limit]
+            if values["detail"] != "1":
+                selected = [{k: t.get(k, "") for k in
+                             ("id", "title", "status", "priority", "workspace", "updatedAt")}
+                            for t in selected]
+            next_cursor = ""
+            if offset + limit < total:
+                next_cursor = base64.urlsafe_b64encode(json.dumps(
+                    {"rev": rev, "scope": scope, "offset": offset + limit}).encode()).decode()
+        return self._send_json({"tasks": selected, "total": total, "nextCursor": next_cursor})
+
     def _create_task(self, body):
         title = self._clean(body.get("title"))
         if not title:
@@ -578,12 +796,37 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send_error_json(400, "进展内容不能为空")
         with _lock:
             data = load_data()
+            status = self._clean(body["status"]) if "status" in body else None
+            request_id = body.get("request_id", "")
+            if not isinstance(request_id, str) or len(request_id) > 128:
+                return self._send_error_json(400, "request_id 必须为不超过 128 字符的字符串")
+            fingerprint = hashlib.sha256(json.dumps(
+                [task_id, message, status], ensure_ascii=False).encode()).hexdigest()
+            requests = data.get("progressRequests", {})
+            if request_id and request_id in requests:
+                previous = requests[request_id]
+                if previous["fingerprint"] != fingerprint:
+                    return self._send_error_json(409, "request_id 已用于不同请求")
+                return self._send_json(previous["result"])
             task = find_task(data, task_id)
             if task is None:
                 return self._send_error_json(404, "任务不存在")
+            if status is not None and status not in data["statuses"]:
+                return self._send_error_json(400, "状态不存在")
+            if status is not None and task.get("status") != status:
+                changes = [{"field": "status", "from": task.get("status", ""), "to": status}]
+                task["status"] = status
+                task["updatedAt"] = now_iso()
+                add_log(data, "update", task, changes=changes)
             entry = add_log(data, "progress", task, snapshot={"text": message})
+            result = {"log": entry, "status": task["status"]}
+            if request_id:
+                # Persist only the request digest and short receipt, not the progress body twice.
+                result = {"log": {k: entry[k] for k in ("id", "at")}, "status": task["status"]}
+                data.setdefault("progressRequests", {})[request_id] = {
+                    "fingerprint": fingerprint, "result": result}
             save_data(data)
-        return self._send_json({"log": entry})
+        return self._send_json(result)
 
     def _view_task(self, task_id):
         with _lock:
@@ -906,6 +1149,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "tasks": tasks,
                 "logs": logs,
             }
+            if mode == "all" and data.get("progressRequests"):
+                payload["progressRequests"] = data["progressRequests"]
             os.makedirs(EXPORT_DIR, exist_ok=True)
             fname = "task-board-" + ("backup" if mode == "all" else "filtered") + "-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".json"
             fpath = os.path.join(EXPORT_DIR, fname)
@@ -1022,7 +1267,7 @@ def already_running():
 
 
 def main():
-    if not os.path.isfile(os.path.join(APP_DIR, "remote-url.txt")):
+    if ISOLATED or not os.path.isfile(os.path.join(APP_DIR, "remote-url.txt")):
         with _lock:
             load_data()  # 确保 data.json 存在
     port = already_running()

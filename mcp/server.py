@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Local Kanban MCP adapter (stdio). Requires: pip install 'mcp>=1.28,<2'."""
 import json
 import os
@@ -9,21 +10,22 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlencode
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent
 
 ROOT = Path(__file__).resolve().parent.parent
 mcp = FastMCP(
     "kanban",
     instructions=(
-        "这是用户的个人任务看板，用于管理跨会话的任务目标、备注、状态与进展。"
-        "当用户明确提到看板任务，或说“跟进任务：XXX”“继续之前的 XXX 任务”"
-        "“查看 XXX 任务的进度”等指向已有记录的请求时，"
-        "先用 list_tasks 查找，再用 get_task 读取目标和历史，之后开展工作。"
-        "标题可能不完全一致；无法唯一匹配时不要擅自选择。"
-        "不要将一般性的工作请求一律视为看板任务，也不要仅因查询而创建任务。"
-        "执行过程中按需使用 add_progress 记录简短成果；"
-        "仅在通过验收后才将状态更新为完成。"
+        "个人跨会话任务看板。已有任务按用户完整标题用 task_brief 精确读取目标、备注与完整有效历史；"
+        "已知 task_id 直接 get_task。未命中说明情况，不缩短标题或擅选其他任务。"
+        "仅明确要求系列查询时用 list_tasks。不将普通工作视为看板任务，不因查询创建。"
+        "进展通常一句话记录阶段成果、结论变化、阻塞或验收结果，不记琐碎步骤；"
+        "开始和阻塞时及时更新状态，验收通过后才能完成。"
+        "严禁篡改任务原有需求（goal）与备注（note）：仅用户明确要求时修改，"
+        "不改写、不补充、不删减，也不用进展覆盖。"
     ),
 )
 BASE = None
@@ -64,6 +66,13 @@ def _base():
     global BASE, _child
     endpoint_file = ROOT / "remote-url.txt"
     remote = os.environ.get("TASK_BOARD_URL", "").strip()
+    if os.environ.get("TASK_BOARD_ISOLATED") == "1":
+        from urllib.parse import urlsplit
+        parsed = urlsplit(remote)
+        if (parsed.hostname != "127.0.0.1" or parsed.scheme != "http" or
+                not parsed.port or parsed.path or parsed.query or parsed.fragment or parsed.username):
+            raise RuntimeError("隔离 MCP 必须显式指定 http://127.0.0.1:端口 的 TASK_BOARD_URL")
+        return remote
     if not remote and endpoint_file.exists():
         remote = endpoint_file.read_text(encoding="utf-8").strip()
     if remote:
@@ -100,7 +109,9 @@ def _base():
 
 
 def _api(path, method="GET", payload=None):
+    started = time.perf_counter()
     url = _base() + path
+    located = time.perf_counter()
     headers = {}
     if method != "GET":
         headers["X-Board-Request"] = "1"
@@ -118,84 +129,114 @@ def _api(path, method="GET", payload=None):
         except (ValueError, UnicodeDecodeError):
             message = str(exc)
         raise ValueError(f"看板 API {exc.code}: {message}") from exc
+    finally:
+        if os.environ.get("TASK_BOARD_TRACE") == "1":
+            print(json.dumps({"kanban_http": method + " " + path.split("?", 1)[0],
+                              "locate_ms": round((located - started) * 1000, 2),
+                              "http_ms": round((time.perf_counter() - located) * 1000, 2)},
+                             ensure_ascii=False), file=sys.stderr)
 
 
 def _task(task_id):
-    for task in _api("/api/state")["tasks"]:
-        if task["id"] == task_id:
-            return task
-    raise ValueError("任务不存在: " + task_id)
+    if not task_id or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in task_id):
+        raise ValueError("无效的 task_id")
+    return "/api/tasks/" + task_id
+
+
+def _result(data):
+    """显式提供相同的结构化数据与紧凑文本，不把 JSON 字符串再次包装。"""
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(
+        data, ensure_ascii=False, separators=(",", ":")))], structuredContent=data)
 
 
 @mcp.tool()
-def list_tasks(keyword: str = "", status: str = "", include_archived: bool = False) -> dict:
-    """查找个人任务看板中的已有任务。用户说“跟进任务：XXX”“继续 XXX 任务”
-    “查看 XXX 进度”或要求恢复某项已记录的工作时，先用此工具按标题关键词搜索，
-    再调用 get_task 读取目标、备注与历史记录。支持状态筛选；默认不含归档任务。
-    找不到时可调整关键词或按需搜索归档任务，不要假定任务存在。"""
-    data = _api("/api/state")
-    tasks = [t for t in data["tasks"] if
-             (include_archived or not t.get("archived")) and
-             (not status or t.get("status") == status) and
-             (not keyword or keyword.casefold() in t.get("title", "").casefold())]
-    return {
-        "statuses": data["statuses"],
-        "statusDescriptions": data.get("statusDescriptions", {}),
-        "tasks": tasks,
-    }
+def list_tasks(keyword: str = "", status: str = "", include_archived: bool = False,
+               limit: int = 20, cursor: str = "", detail: bool = False) -> CallToolResult:
+    """按系列关键词/状态查询任务，默认返回摘要；用 nextCursor 续页，筛选和 limit 保持不变。完整标题用 task_brief，配置用 get_board_config。"""
+    return _result(_api("/api/tasks?" + urlencode({
+        "keyword": keyword, "status": status, "include_archived": int(include_archived),
+        "limit": limit, "cursor": cursor, "detail": int(detail)})))
 
 
 @mcp.tool()
-def set_status_description(name: str, description: str) -> dict:
+def get_board_config() -> CallToolResult:
+    """读取实际配置的状态、状态说明和优先级选项，供创建或变更时使用。"""
+    return _result(_api("/api/config"))
+
+
+@mcp.tool()
+def task_brief(title: str, include_archived: bool = False) -> CallToolResult:
+    """用用户提供的完整标题精确读取任务及全部有效历史；未找到不降级模糊搜索。读取归档任务时传 include_archived=True。"""
+    if not title.strip():
+        raise ValueError("完整标题不能为空")
+    data = _api("/api/tasks?" + urlencode({"keyword": title, "exact": 1,
+                "include_archived": int(include_archived), "limit": 100}))
+    if data["total"] != 1:
+        return _result({"found": False, **data})
+    result = _api(_task(data["tasks"][0]["id"]) + "?include_logs=1")
+    # A concurrent rename must not silently resolve a different title.
+    if result["task"]["title"] != title or (result["task"].get("archived") and not include_archived):
+        raise ValueError("任务已变化，请按完整标题重新查询")
+    return _result({"found": True, **result})
+
+
+@mcp.tool()
+def set_status_description(name: str, description: str) -> CallToolResult:
     """设置某个状态的简短说明（可留空清除）。说明会展示在看板列标题与任务详情中。"""
-    return _api("/api/statuses/description", "POST",
-                {"name": name, "description": description})
+    _api("/api/statuses/description", "POST", {"name": name, "description": description})
+    return _result({"ok": True})
 
 
 @mcp.tool()
-def get_task(task_id: str) -> dict:
-    """读取匹配任务的完整目标、备注及历史操作日志。跟进或恢复看板任务时，
-    先读取这些内容，再制定行动和判断验收；task_id 来自 list_tasks 的结果。"""
-    task = _task(task_id)
-    logs = [entry for entry in _api("/api/logs")["logs"] if entry.get("taskId") == task_id]
-    return {"task": task, "logs": logs}
+def get_task(task_id: str) -> CallToolResult:
+    """按已知 task_id 读取完整目标、备注与全部有效历史（仅排除纯查看事件），续办和归档恢复均不截断。"""
+    return _result(_api(_task(task_id) + "?include_logs=1"))
 
 
 @mcp.tool()
 def create_task(title: str, goal: str = "", note: str = "", status: str = "",
-                priority: str = "", workspace: str = "") -> dict:
-    """用户要求将新任务加入看板时创建记录；“跟进已有任务”不是创建指令。
-    默认使用首个状态。goal 写预期成果，note 只写长期有效的背景、约束或注意事项；
-    勿将执行流水账写入备注。priority 需为看板已配置的优先级选项，留空表示不设置。
-    workspace 填写项目/工作区目录，非必填。"""
+                priority: str = "", workspace: str = "") -> CallToolResult:
+    """仅用户要求新增时创建。goal 写预期成果，note 写长期背景约束，不写流水账。默认首个状态；priority 来自配置，空值不设置；workspace 为可选项目目录。"""
     data = {"title": title, "goal": goal, "note": note,
             "priority": priority, "workspace": workspace}
     if status:
         data["status"] = status
-    return _api("/api/tasks", "POST", data)
+    task = _api("/api/tasks", "POST", data)["task"]
+    return _result({"ok": True, "task_id": task["id"], **{k: task[k] for k in
+                    ("title", "status", "priority", "workspace", "updatedAt")}})
 
 
 @mcp.tool()
 def update_task(task_id: str, title: Optional[str] = None,
                 goal: Optional[str] = None, note: Optional[str] = None,
                 status: Optional[str] = None, priority: Optional[str] = None,
-                workspace: Optional[str] = None) -> dict:
-    """只更新传入字段。goal 保留任务目标，note 仅记录长期有效的信息，不要反复追加阶段报告、测试明细或操作流水；进展请用 add_progress。标记完成前确认验收条件。priority 传空字符串表示清除优先级；workspace 为项目/工作区目录。"""
+                workspace: Optional[str] = None) -> CallToolResult:
+    """只更新传入字段；goal 为任务原有需求、note 为备注，两者严禁篡改：仅用户明确要求时才可修改，不擅自改写、补充或删减。进展用 add_progress；完成须验收；priority 为空时清除，workspace 为项目目录。"""
     body = {k: v for k, v in
             {"title": title, "goal": goal, "note": note, "status": status,
              "priority": priority, "workspace": workspace}.items()
             if v is not None}
     if not body:
         raise ValueError("至少提供一个待更新字段")
-    return _api("/api/tasks/" + task_id, "PATCH", body)
+    result = _api(_task(task_id), "PATCH", body)
+    task = result["task"]
+    return _result({"ok": True, "task_id": task_id, "changed": result["changed"],
+                    "updatedAt": task["updatedAt"],
+                    "values": {k: task[k] for k in body}})
 
 
 @mcp.tool()
-def add_progress(task_id: str, text: str) -> dict:
-    """追加简短进展摘要：写已完成的结果、重要发现或阻塞及必要的下一步，通常一句话即可。避免目录路径、文件清单、提交哈希、命令、测试数量及完整排查过程；只有对后续决策确有必要时才保留细节。若前述判断被推翻，应明确记录结论变更。不覆盖备注。"""
+def add_progress(task_id: str, text: str, status: Optional[str] = None,
+                 request_id: str = "") -> CallToolResult:
+    """阶段成果、结论变化、阻塞或验收时简短记录结果，通常一句话；不记琐碎操作。可原子变更状态，完成须先验收；request_id 用于同一请求重试去重。不覆盖备注。"""
     if not text.strip():
         raise ValueError("进展内容不能为空")
-    return _api("/api/tasks/" + task_id + "/progress", "POST", {"text": text})
+    body = {"text": text, "request_id": request_id}
+    if status is not None:
+        body["status"] = status
+    result = _api(_task(task_id) + "/progress", "POST", body)
+    return _result({"ok": True, "task_id": task_id, "log_id": result["log"]["id"],
+                    "at": result["log"]["at"], "status": result["status"]})
 
 
 if __name__ == "__main__":

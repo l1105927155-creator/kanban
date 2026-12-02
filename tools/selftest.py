@@ -26,6 +26,11 @@ def start_test_server():
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     env = os.environ.copy()
+    for key in ("TASK_BOARD_PORT", "TASK_BOARD_URL"):
+        env.pop(key, None)
+    env["TASK_BOARD_ISOLATED"] = "1"
+    env["TASK_BOARD_HOST"] = "127.0.0.1"
+    env["TASK_BOARD_ALLOWED_CLIENTS"] = "127.0.0.1/32"
     env["TASK_BOARD_DATA_DIR"] = _test_dir.name
     env["TASK_BOARD_TEST_PORT"] = str(port)
     root = pathlib.Path(__file__).resolve().parent.parent
@@ -38,7 +43,7 @@ def start_test_server():
             break
         try:
             with urllib.request.urlopen(BASE + "/api/health", timeout=0.2) as response:
-                if response.status == 200:
+                if response.status == 200 and json.load(response).get("isolated"):
                     return
         except (OSError, urllib.error.URLError):
             time.sleep(0.1)
