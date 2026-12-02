@@ -1,0 +1,13 @@
+# 文本文件入库统一使用 LF，避免 Windows/Linux 之间产生纯换行差异
+* text=auto eol=lf
+
+# .vbs 必须保持 ANSI/GBK + CRLF，按二进制处理，禁止换行转换
+*.vbs -text
+
+# 二进制资源
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
