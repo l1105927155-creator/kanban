@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Isolated LAN access controls and remote proxy checks; no live data."""
-import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
+import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.parse, urllib.request, urllib.error
 root = pathlib.Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory() as temp:
     def port():
@@ -8,7 +8,9 @@ with tempfile.TemporaryDirectory() as temp:
             s.bind(('127.0.0.1', 0))
             return s.getsockname()[1]
     backend_port = port()
-    env = dict(os.environ, TASK_BOARD_ISOLATED='1', TASK_BOARD_DATA_DIR=temp, TASK_BOARD_HOST='127.0.0.1', TASK_BOARD_PORT=str(backend_port), TASK_BOARD_ALLOWED_CLIENTS='192.0.2.0/24')
+    os.makedirs(os.path.join(temp, 'project-a', 'nested'))
+    os.makedirs(os.path.join(temp, '.hidden'))
+    env = dict(os.environ, TASK_BOARD_ISOLATED='1', TASK_BOARD_DATA_DIR=temp, TASK_BOARD_FS_ROOT=temp, TASK_BOARD_HOST='127.0.0.1', TASK_BOARD_PORT=str(backend_port), TASK_BOARD_ALLOWED_CLIENTS='192.0.2.0/24')
     process = subprocess.Popen([sys.executable, str(root/'server.py')], env=env, stdout=subprocess.DEVNULL)
     base = 'http://127.0.0.1:%d' % backend_port
     try:
@@ -41,7 +43,20 @@ with tempfile.TemporaryDirectory() as temp:
         task=json.loads(body)['task']
         request('/api/tasks/'+task['id'],'PATCH',{'note':'persisted'},{'X-Board-Request':'1'})
         assert json.loads((pathlib.Path(temp)/'data.json').read_text(encoding='utf-8'))['tasks'][0]['note']=='persisted'
+        fs_root = json.loads(request('/api/fs/list', headers={'X-Board-Request':'1'}))
+        assert fs_root['root'] == os.path.realpath(temp) and fs_root['atRoot'] is True
+        assert [item['name'] for item in fs_root['dirs']] == ['project-a']
+        child = os.path.join(temp, 'project-a')
+        fs_child = json.loads(request('/api/fs/list?path=' + urllib.parse.quote(child),
+                                      headers={'X-Board-Request':'1'}))
+        assert fs_child['path'] == os.path.realpath(child)
+        assert [item['name'] for item in fs_child['dirs']] == ['nested']
+        request('/api/fs/list', headers={}, expected=403)
+        outside = os.path.dirname(os.path.realpath(temp))
+        request('/api/fs/list?path=' + urllib.parse.quote(outside),
+                headers={'X-Board-Request':'1'}, expected=403)
         print('PASS: page, Host, Origin, mutation header, client whitelist, create/update persistence')
+        print('PASS: server directory browser reads backend FS_ROOT and blocks outside paths')
         # The proxy is another temporary source copy; never edit the real remote-url.txt.
         with tempfile.TemporaryDirectory() as proxy_temp:
             proxy_root = pathlib.Path(proxy_temp)

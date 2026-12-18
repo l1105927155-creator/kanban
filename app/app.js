@@ -647,14 +647,14 @@
     }).join("") + '</datalist>';
   }
 
-  // 项目/工作区输入 + 两种目录选择：服务器（看板所在主机）与本机（本地小助手）
+  // 项目/工作区输入 + 两种目录选择：服务器（看板后端所在主机）与本机（当前前端电脑）
   function workspaceFieldHtml(inputId, value) {
     return '<label class="field"><span>项目/工作区</span>' +
       '<div class="path-picker">' +
       '<input id="' + inputId + '" type="text" list="workspaceList" value="' + esc(value || "") + '"' +
       ' placeholder="选择或填写目录（可选）" autocomplete="off">' +
-      '<button type="button" class="btn btn-sm" data-action="browse-server-dir" data-input="' + inputId + '">服务器…</button>' +
-      '<button type="button" class="btn btn-sm" data-action="browse-local-dir" data-input="' + inputId + '">本机…</button>' +
+      '<button type="button" class="btn btn-sm" data-action="browse-server-dir" data-input="' + inputId + '" title="浏览看板后端所在主机的目录">服务器…</button>' +
+      '<button type="button" class="btn btn-sm" data-action="browse-local-dir" data-input="' + inputId + '" title="选择当前前端所在电脑的目录">本机…</button>' +
       '</div></label>';
   }
 
@@ -701,7 +701,7 @@
     syncDueQuickState(inputId);
   }
 
-  // ---------- 目录选择：服务器（看板所在主机）与本机（本地小助手） ----------
+  // ---------- 目录选择：服务器（看板后端所在主机）与本机（当前前端电脑） ----------
 
   var LOCAL_PICKER = "http://127.0.0.1:8799";
   var dirPick = null;   // {kind, id, values}：发起选择前保存的表单，选择后原样恢复
@@ -759,7 +759,7 @@
       '<div class="modal-head"><h2>选择服务器目录</h2>' +
       '<button class="icon-btn" data-action="cancel-dir-pick">×</button></div>' +
       '<div class="modal-body">' +
-      '<p class="hint">浏览看板服务所在主机（根目录 ' + esc(d.root) + '），只能选择该根目录内的路径。</p>' +
+      '<p class="hint">浏览看板后端所在主机（根目录 ' + esc(d.root) + '），只能选择该根目录内的路径；前后端同机或分机均适用。</p>' +
       '<p class="dir-path">' + esc(d.path || d.root) + '</p>' +
       '<div class="dir-list">' +
       (d.atRoot ? "" :
@@ -810,7 +810,7 @@
         if (input) { input.value = path; toast("已填入目录"); }
       })
       .catch(function () {
-        toast("未检测到本机选目录助手，请先运行 tools/dir_picker.py", true);
+        toast("未检测到本机目录助手，请在前端电脑运行 tools/dir_picker.py", true);
       });
   }
 

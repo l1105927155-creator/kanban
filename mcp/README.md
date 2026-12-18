@@ -118,10 +118,10 @@ request_id 为可选的不超过 128 字符的请求标识。同一次进度提�
 ## 局域网后端（Linux / Windows）
 
 后端仍只依赖 Python 标准库，前端由同一服务提供。默认保持本机模式。
-例如在 Linux 197 上运行（应使用固定局域网地址）：
+例如在局域网主机上运行（请替换为实际的固定地址、网段与目录）：
 
 ```sh
-TASK_BOARD_HOST=192.168.0.197 TASK_BOARD_PORT=8737 TASK_BOARD_ALLOWED_CLIENTS=192.168.0.21/32,192.168.0.197/32 python3 server.py
+TASK_BOARD_HOST=192.168.1.10 TASK_BOARD_PORT=8737 TASK_BOARD_ALLOWED_CLIENTS=192.168.1.20/32,192.168.1.10/32 python3 server.py
 ```
 
 TASK_BOARD_DATA_DIR 可指定数据目录。显式指定端口时，占用会报错，不顺延。
@@ -129,7 +129,7 @@ TASK_BOARD_DATA_DIR 可指定数据目录。显式指定端口时，占用会报
 `TASK_BOARD_ALLOWED_CLIENTS` 接受逗号分隔的 CIDR，默认仅 `127.0.0.1/32`；`127.0.0.1` 与 `::1` 回环调用始终允许。局域网部署由使用者按自己的客户端地址配置，不依赖固定端口。
 这是受信局域网部署，不提供账户、TLS 或公网发布能力。
 
-客户端打开 http://192.168.0.197:8737/。本机 MCP 设置环境变量 TASK_BOARD_URL=http://192.168.0.197:8737，
+客户端打开 http://192.168.1.10:8737/。本机 MCP 设置环境变量 TASK_BOARD_URL=http://192.168.1.10:8737，
 或在项目根目录放置 remote-url.txt（仅一行该 URL，末尾不加斜线）。Windows 启动器也读取该文件，直接打开远端页面。
 远端不可用时明确报错，不自动启动本机后端，避免产生两份数据。
 MCP 本身保持 stdio，无须额外开放 MCP 网络端口；工具通过局域网 HTTP API 操作同一个后端。
@@ -158,4 +158,4 @@ TASK_BOARD_ISOLATED=1 为显式测试隔离开关：后端必须设置独立 TAS
 迁移前备份原 data.json，停止旧后端写入，将完整数据文件复制到远端数据目录，再切换客户端。
 回退时先停远端并把最新 data.json 复制回本机，再移除 remote-url.txt，避免丢失迁移后写入。
 
-本机保留的 127.0.0.1 服务在配置 remote-url.txt 后仅转发请求，不再写入本机 data.json；旧书签和已启动的 MCP 也访问远端同一份数据。197 的用户级 task-board.service 已设置开机运行（Linger=yes），可通过 systemctl --user status/restart task-board.service 管理。
+本机保留的 127.0.0.1 服务在配置 remote-url.txt 后仅转发请求，不再写入本机 data.json；旧书签和已启动的 MCP 也访问远端同一份数据。远端主机可用用户级 `task-board.service` 设置开机运行（`Linger=yes`），通过 `systemctl --user status/restart task-board.service` 管理；`tools/task-board.service` 仅为示例，使用时按实际路径与地址修改。

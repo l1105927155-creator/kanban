@@ -57,14 +57,16 @@ Windows 也可以双击项目中的 `launch_board.vbs` 启动并打开应用窗�
 任务的「项目/工作区」输入框支持三种填法，写入时会统一格式（盘符大写、分隔符统一为 `\`、去掉末尾多余分隔符），避免同一目录出现多种写法：
 
 - 直接输入或从历史候选（下拉）中挑选；
-- **服务器…**：逐级浏览看板服务所在主机的目录。根目录默认为服务账号的主目录，可用环境变量 `TASK_BOARD_FS_ROOT` 指定；只能选择根目录内的路径；
-- **本机…**：弹出 Windows 系统目录对话框，取回本机绝对路径。浏览器出于安全限制无法直接获取本地路径，因此需要一个本机小助手：
+- **服务器…**：逐级浏览**看板后端服务所在主机**的目录，不要求后端有图形界面；后端运行在 Windows 或 Linux 均可。根目录默认为运行后端服务的账号的主目录，可用环境变量 `TASK_BOARD_FS_ROOT` 指定；只能选择该根目录内的路径；
+- **本机…**：弹出**当前前端所在电脑**的系统目录对话框，取回该电脑上的绝对路径，不是后端主机路径。此功能需要前端电脑有可用图形界面：Windows 桌面启动器会自动启动本机小助手，Linux/macOS 等环境可手动运行：
 
 ```powershell
-py tools/dir_picker.py      # 保持窗口运行；或双击 tools/dir_picker.vbs 无窗口运行
+python3 tools/dir_picker.py   # 保持窗口运行；Windows 或双击 tools/dir_picker.vbs 无窗口运行
 ```
 
-正常双击 `launch_board.vbs` 或桌面图标时，启动器会自动静默启动该助手（用 `pyw.exe`，无窗口），无需单独操作；助手已在运行时不会重复启动。助手只监听 `127.0.0.1:8799`，仅对同一台机器上的浏览器可用；页面首次调用时，Chrome 可能提示「允许访问本地网络」，需选择允许。助手未运行时，「本机…」会提示启动方式，手动输入与服务器浏览不受影响。
+浏览器出于安全限制无法直接获取本地路径，因此由本机小助手（`tools/dir_picker.py`，依赖 tkinter；Linux 需安装 python3-tk）提供系统目录对话框。助手只监听 `127.0.0.1:8799`，仅对同一台前端机器上的浏览器可用；页面首次调用时，Chrome 可能提示「允许访问本地网络」，需选择允许。助手未运行时，「本机…」会提示启动方式，手动输入与服务器浏览不受影响。
+
+前后端可以运行在同一台主机，也可以分处两台主机：同一台主机时两个入口指向同一文件系统，但「服务器…」仍只允许浏览 `TASK_BOARD_FS_ROOT` 根目录内的路径，「本机…」走操作系统原生目录对话框。
 
 ## 截止日期与期限筛选
 
@@ -158,10 +160,10 @@ tools/               测试及辅助脚本（含本机选目录助手 dir_picker
 ## 局域网后端（Linux / Windows）
 
 后端仍只依赖 Python 标准库，前端由同一服务提供。默认保持本机模式。
-例如在 Linux 197 上运行（应使用固定局域网地址）：
+例如在局域网主机上运行（请替换为实际的固定地址、网段与目录）：
 
 ```sh
-TASK_BOARD_HOST=192.168.0.197 TASK_BOARD_PORT=8737 TASK_BOARD_ALLOWED_CLIENTS=192.168.0.21/32,192.168.0.197/32 python3 server.py
+TASK_BOARD_HOST=192.168.1.10 TASK_BOARD_PORT=8737 TASK_BOARD_ALLOWED_CLIENTS=192.168.1.20/32,192.168.1.10/32 python3 server.py
 ```
 
 TASK_BOARD_DATA_DIR 可指定数据目录。显式指定端口时，占用会报错，不顺延。
@@ -169,7 +171,7 @@ TASK_BOARD_DATA_DIR 可指定数据目录。显式指定端口时，占用会报
 `TASK_BOARD_ALLOWED_CLIENTS` 接受逗号分隔的 CIDR，默认仅 `127.0.0.1/32`；`127.0.0.1` 与 `::1` 回环调用始终允许。局域网部署由使用者按自己的客户端地址配置，不依赖固定端口。
 这是受信局域网部署，不提供账户、TLS 或公网发布能力。
 
-客户端打开 http://192.168.0.197:8737/。本机 MCP 设置环境变量 TASK_BOARD_URL=http://192.168.0.197:8737，
+客户端打开 http://192.168.1.10:8737/。本机 MCP 设置环境变量 TASK_BOARD_URL=http://192.168.1.10:8737，
 或在项目根目录放置 remote-url.txt（仅一行该 URL，末尾不加斜线）。Windows 启动器也读取该文件，直接打开远端页面。
 远端不可用时明确报错，不自动启动本机后端，避免产生两份数据。
 MCP 本身保持 stdio，无须额外开放 MCP 网络端口；工具通过局域网 HTTP API 操作同一个后端。
@@ -178,12 +180,12 @@ MCP 本身保持 stdio，无须额外开放 MCP 网络端口；工具通过局�
 迁移前备份原 data.json，停止旧后端写入，将完整数据文件复制到远端数据目录，再切换客户端。
 回退时先停远端并把最新 data.json 复制回本机，再移除 remote-url.txt，避免丢失迁移后写入。
 
-本机保留的 127.0.0.1 服务在配置 remote-url.txt 后仅转发请求，不再写入本机 data.json；旧书签和已启动的 MCP 也访问远端同一份数据。197 的用户级 task-board.service 已设置开机运行（Linger=yes），可通过 systemctl --user status/restart task-board.service 管理。
+本机保留的 127.0.0.1 服务在配置 remote-url.txt 后仅转发请求，不再写入本机 data.json；旧书签和已启动的 MCP 也访问远端同一份数据。远端主机可用用户级 `task-board.service` 设置开机运行（`Linger=yes`），通过 `systemctl --user status/restart task-board.service` 管理；`tools/task-board.service` 仅为示例，使用时按实际路径与地址修改。
 
 ## 本机桌面前端
 
 安装 `py -m pip install -r requirements-desktop.txt` 及 WebView2 Runtime 后，双击 `launch_board.vbs`。
-`shell.py` 在回环地址提供本机 `app/` 页面，将 `/api/` 请求转发至 `remote-url.txt` 配置的服务；197 无需部署本次前端改动。
+`shell.py` 在回环地址提供本机 `app/` 页面，将 `/api/` 请求转发至 `remote-url.txt` 配置的服务；远端后端无需重复部署前端文件。
 置顶通过 pywebview 桥操作当前原生窗口，不调用远程窗口控制接口。普通浏览器中隐藏置顶按钮。
 窗口图标通过 WinForms 原生 ICO 解码加载，优先使用 `%LOCALAPPDATA%\TaskBoard\app-icon.ico`。
 启动错误写入 `shell-error.log` 并弹窗显示。独立测试：`py tools/test_desktop.py`。

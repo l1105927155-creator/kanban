@@ -1,3 +1,4 @@
+# 示例单元文件：请按实际部署修改路径、监听地址、允许的客户端网段与数据目录
 [Unit]
 Description=Personal Kanban LAN backend
 After=network-online.target
@@ -5,12 +6,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/abasun/task-board
-Environment=TASK_BOARD_HOST=192.168.0.197
+WorkingDirectory=/opt/task-board
+Environment=TASK_BOARD_HOST=192.168.1.10
 Environment=TASK_BOARD_PORT=8737
-Environment=TASK_BOARD_ALLOWED_CLIENTS=192.168.0.21/32,192.168.0.197/32
-Environment=TASK_BOARD_DATA_DIR=/home/abasun/task-board
-ExecStart=/usr/bin/python3 /home/abasun/task-board/server.py
+Environment=TASK_BOARD_ALLOWED_CLIENTS=192.168.1.20/32,192.168.1.10/32
+Environment=TASK_BOARD_DATA_DIR=/opt/task-board
+ExecStart=/usr/bin/python3 /opt/task-board/server.py
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
