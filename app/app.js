@@ -12,6 +12,7 @@
     logs: [],
     view: "board",   // board | archive | logs
     search: "",
+    dueFilter: "all",   // 看板任务期限筛选：all | overdue | notDue
     logTypes: [],       // 日志类型多选：已选中的类型键，默认全选（见 ALL_LOG_TYPES）
     logRange: "all",    // 日志时间范围：all | today | 7d | 30d
     logKeyword: "",     // 日志变更内容关键词
@@ -22,8 +23,11 @@
   var POLL_INTERVAL = 3000; // 轮询间隔（毫秒）
   var lastRev = null;       // 最近一次已知的数据修订标记
   var pollBusy = false;     // 轮询请求进行中标志，避免请求重叠
+  var lastToday = "";
 
   var STATUS_COLORS = ["#667085", "#2f6fed", "#d97706", "#16a34a", "#7c3aed", "#db2777", "#0891b2", "#ca8a04"];
+  var PROTECTED_STATUSES = ["待处理", "进行中", "已完成"]; // 核心状态：不可重命名、不可删除
+  var COMPLETED_STATUS = "已完成";
   var LOG_TYPE_META = {
     create: { label: "新增", cls: "t-create" },
     view: { label: "查看", cls: "t-view" },
@@ -33,7 +37,7 @@
     progress: { label: "进展", cls: "t-update" },
     delete: { label: "删除", cls: "t-delete" }
   };
-  var FIELD_LABEL = { title: "标题", workspace: "项目/工作区", goal: "目标", note: "备注", status: "状态", priority: "优先级" };
+  var FIELD_LABEL = { title: "标题", workspace: "项目/工作区", goal: "目标", note: "备注", status: "状态", priority: "优先级", dueDate: "截止日期" };
   // 日志类型全集（顺序即下拉中的展示顺序），"全部类型" 作为第一项表示全选
   var ALL_LOG_TYPES = Object.keys(LOG_TYPE_META);
   state.logTypes = ALL_LOG_TYPES.slice();
@@ -64,6 +68,32 @@
   }
 
   function pad(n) { return n < 10 ? "0" + n : "" + n; }
+
+  function localDateStr(d) {
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function todayDateStr() {
+    return localDateStr(new Date());
+  }
+
+  function quickDueDate(offsetDays) {
+    // 快捷选项均包含当天：当天=+0，3日内=+2，一周内=+6
+    var d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + offsetDays);
+    return localDateStr(d);
+  }
+
+  function isTaskOverdue(task) {
+    // 已完成任务不再计逾期；截止当天不算逾期，过了当天 24 点（日期早于今天）才逾期
+    return !!(task && task.dueDate && task.status !== COMPLETED_STATUS &&
+      task.dueDate < todayDateStr());
+  }
+
+  function isProtectedStatus(name) {
+    return PROTECTED_STATUSES.indexOf(name) >= 0;
+  }
 
   function fmtShort(iso) {
     if (!iso) return "";
@@ -109,6 +139,13 @@
   function matchSearch(task) {
     if (!state.search) return true;
     return (task.title || "").toLowerCase().indexOf(state.search.toLowerCase()) >= 0;
+  }
+
+  function matchDueFilter(task) {
+    if (state.dueFilter === "all") return true;
+    if (!task.dueDate || task.status === COMPLETED_STATUS) return false;
+    var overdue = isTaskOverdue(task);
+    return state.dueFilter === "overdue" ? overdue : !overdue;
   }
 
   // ---------- 网络 ----------
@@ -173,6 +210,11 @@
   function pollTick() {
     if (document.hidden || pollBusy) return;
     pollBusy = true;
+    var today = todayDateStr();
+    if (lastToday && today !== lastToday) {
+      lastToday = today;
+      render();
+    }
     api("/api/rev").then(function (result) {
       if (result && result.rev != null && result.rev !== lastRev) {
         return syncFromServer();
@@ -245,6 +287,7 @@
 
   function render() {
     renderTabs();
+    syncBoardFilterBar();
     var main = document.getElementById("main");
     if (state.view === "archive") {
       main.innerHTML = renderArchive();
@@ -268,16 +311,28 @@
     document.getElementById("countLogs").textContent = state.logs.length;
   }
 
+  function syncBoardFilterBar() {
+    var bar = document.getElementById("boardFilterBar");
+    if (!bar) return;
+    bar.hidden = state.view !== "board";
+    var buttons = bar.querySelectorAll("[data-due-filter]");
+    for (var i = 0; i < buttons.length; i++) {
+      var active = buttons[i].getAttribute("data-due-filter") === state.dueFilter;
+      buttons[i].classList.toggle("active", active);
+      buttons[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
   function renderBoard() {
     var columns = state.statuses.map(function (name, index) {
       var list = state.tasks.filter(function (t) {
-        return !t.archived && t.status === name && matchSearch(t);
+        return !t.archived && t.status === name && matchSearch(t) && matchDueFilter(t);
       }).sort(function (a, b) {
         return (b.updatedAt || "").localeCompare(a.updatedAt || "");
       });
       var cards = list.map(renderCard).join("");
       // 单列模式默认收起；搜索时自动展开，便于直接看到匹配结果
-      var expanded = !!state.expandedCols[name] || !!state.search;
+      var expanded = !!state.expandedCols[name] || !!state.search || state.dueFilter !== "all";
       var expandBtn = list.length > 0
         ? '<button class="column-expand" data-action="toggle-column" aria-expanded="' + (expanded ? "true" : "false") + '">' +
           (expanded ? "收起" : "展开") + '</button>'
@@ -308,9 +363,15 @@
     var goal = task.goal ? '<div class="card-goal">' + nl2br(task.goal) + '</div>' : "";
     var flag = task.note ? '<span class="mini-flag">有备注</span>' : "";
     var tags = "";
+    if (task.dueDate) {
+      var overdue = isTaskOverdue(task);
+      var completed = task.status === COMPLETED_STATUS;
+      tags += '<span class="due-pill' + (overdue ? " is-overdue" : (completed ? " is-completed" : "")) + '">' +
+        (overdue ? "已逾期 " : "截止 ") + esc(task.dueDate) + '</span>';
+    }
     if (task.priority) {
       var pcolor = priorityColor(task.priority, state.priorities.indexOf(task.priority));
-      tags = '<span class="priority-pill" style="color:' + esc(pcolor) + ';background:' + esc(pcolor) + '14">' +
+      tags += '<span class="priority-pill" style="color:' + esc(pcolor) + ';background:' + esc(pcolor) + '14">' +
         esc(task.priority) + '</span>';
     }
     tags += flag;
@@ -369,7 +430,8 @@
       parts.push(c.to || "");
     });
     var snap = log.snapshot || {};
-    parts.push(snap.title || "", snap.goal || "", snap.note || "", snap.status || "", snap.text || "");
+    parts.push(snap.title || "", snap.goal || "", snap.note || "", snap.status || "",
+      snap.priority || "", snap.dueDate || "", snap.text || "");
     return parts.join("\n").toLowerCase();
   }
 
@@ -528,6 +590,7 @@
       if (snap.workspace) parts.push("项目/工作区：" + oneLine(snap.workspace));
       if (snap.goal) parts.push("目标：" + oneLine(snap.goal));
       if (snap.note) parts.push("备注：" + oneLine(snap.note));
+      if (snap.dueDate) parts.push("截止日期：" + oneLine(snap.dueDate));
       parts.push("初始状态：" + esc(snap.status || ""));
       return "创建任务 " + titleHtml + '<div class="log-sub">' + parts.join("<br>") + '</div>';
     }
@@ -595,6 +658,49 @@
       '</div></label>';
   }
 
+  function dueDateFieldHtml(inputId, value) {
+    var due = value || "";
+    var quick = [
+      { label: "当天", days: 0 },
+      { label: "3日内", days: 2 },
+      { label: "一周内", days: 6 }
+    ].map(function (item) {
+      var active = due && due === quickDueDate(item.days);
+      return '<button type="button" class="due-quick-btn' + (active ? " active" : "") +
+        '" data-action="set-due-date" data-input="' + inputId + '" data-days="' + item.days +
+        '" aria-pressed="' + (active ? "true" : "false") + '">' + item.label + '</button>';
+    }).join("");
+    return '<div class="field due-field"><label for="' + inputId + '">截止日期</label>' +
+      '<div class="due-date-row"><input id="' + inputId + '" type="date" min="' + todayDateStr() +
+      '" value="' + esc(due) + '">' +
+      '<div class="due-quick" role="group" aria-label="截止日期快捷选项">' + quick + '</div></div>' +
+      '<div class="field-hint">可选；3日内、一周内均含当天；截止当天不算逾期。</div></div>';
+  }
+
+  function syncDueQuickState(inputId) {
+    var input = document.getElementById(inputId);
+    if (!input) return;
+    var box = input.closest ? input.closest(".due-field") : null;
+    if (!box) return;
+    var buttons = box.querySelectorAll(".due-quick-btn");
+    for (var i = 0; i < buttons.length; i++) {
+      var days = parseInt(buttons[i].getAttribute("data-days"), 10);
+      var active = !!input.value && input.value === quickDueDate(days);
+      buttons[i].classList.toggle("active", active);
+      buttons[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function setQuickDueDate(el) {
+    var inputId = el.getAttribute("data-input") || "";
+    var input = document.getElementById(inputId);
+    if (!input) return;
+    var days = parseInt(el.getAttribute("data-days"), 10);
+    if (isNaN(days)) return;
+    input.value = quickDueDate(days);
+    syncDueQuickState(inputId);
+  }
+
   // ---------- 目录选择：服务器（看板所在主机）与本机（本地小助手） ----------
 
   var LOCAL_PICKER = "http://127.0.0.1:8799";
@@ -606,7 +712,8 @@
       return {
         kind: "new",
         values: { title: val("ntTitle"), workspace: val("ntWorkspace"), goal: val("ntGoal"),
-                  note: val("ntNote"), status: val("ntStatus"), priority: val("ntPriority") }
+                  note: val("ntNote"), status: val("ntStatus"), priority: val("ntPriority"),
+                  dueDate: val("ntDueDate") }
       };
     }
     var saveEdit = document.querySelector("#modalRoot [data-action='save-edit-task']");
@@ -615,7 +722,8 @@
         kind: "edit",
         id: saveEdit.getAttribute("data-id"),
         values: { title: val("etTitle"), workspace: val("etWorkspace"), goal: val("etGoal"),
-                  note: val("etNote"), status: val("etStatus"), priority: val("etPriority") }
+                  note: val("etNote"), status: val("etStatus"), priority: val("etPriority"),
+                  dueDate: val("etDueDate") }
       };
     }
     return null;
@@ -722,6 +830,7 @@
       '<label class="field"><span>备注</span><textarea id="ntNote" rows="3" placeholder="补充说明（可选）">' + esc(p.note || "") + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="ntStatus">' + options + '</select></label>' +
       '<label class="field"><span>优先级</span><select id="ntPriority">' + priorityOptionsHtml(p.priority) + '</select></label>' +
+      dueDateFieldHtml("ntDueDate", p.dueDate) +
       '</div>' +
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
@@ -734,13 +843,16 @@
   function saveNewTask() {
     var title = val("ntTitle").trim();
     if (!title) { toast("标题不能为空", true); return; }
+    var dueDate = val("ntDueDate");
+    if (dueDate && dueDate < todayDateStr()) { toast("截止日期不能早于今天", true); return; }
     api("/api/tasks", "POST", {
       title: title,
       workspace: val("ntWorkspace"),
       goal: val("ntGoal"),
       note: val("ntNote"),
       status: val("ntStatus"),
-      priority: val("ntPriority")
+      priority: val("ntPriority"),
+      dueDate: dueDate
     }).then(function () {
       closeModal();
       toast("任务已创建");
@@ -758,6 +870,7 @@
     var note = p.note !== undefined ? p.note : (task.note || "");
     var status = p.status !== undefined ? p.status : task.status;
     var priority = p.priority !== undefined ? p.priority : task.priority;
+    var dueDate = p.dueDate !== undefined ? p.dueDate : (task.dueDate || "");
     var options = state.statuses.map(function (s) {
       return '<option value="' + esc(s) + '"' + (s === status ? " selected" : "") + '>' + esc(s) + '</option>';
     });
@@ -774,6 +887,7 @@
       '<label class="field"><span>备注</span><textarea id="etNote" rows="3">' + esc(note) + '</textarea></label>' +
       '<label class="field"><span>状态</span><select id="etStatus">' + options.join("") + '</select></label>' +
       '<label class="field"><span>优先级</span><select id="etPriority">' + priorityOptionsHtml(priority) + '</select></label>' +
+      dueDateFieldHtml("etDueDate", dueDate) +
       '</div>' +
       '<div class="modal-foot">' +
       '<button class="btn" data-action="close-modal">取消</button>' +
@@ -786,13 +900,21 @@
   function saveEditTask(id) {
     var title = val("etTitle").trim();
     if (!title) { toast("标题不能为空", true); return; }
+    var task = taskById(id);
+    var originalDueDate = task ? (task.dueDate || "") : "";
+    var dueDate = val("etDueDate");
+    if (dueDate && dueDate !== originalDueDate && dueDate < todayDateStr()) {
+      toast("截止日期不能早于今天", true);
+      return;
+    }
     api("/api/tasks/" + encodeURIComponent(id), "PATCH", {
       title: title,
       workspace: val("etWorkspace"),
       goal: val("etGoal"),
       note: val("etNote"),
       status: val("etStatus"),
-      priority: val("etPriority")
+      priority: val("etPriority"),
+      dueDate: dueDate
     }).then(function (result) {
       toast(result.changed ? "修改已保存" : "没有检测到修改");
       return refresh().then(function () { renderDetailModal(id); });
@@ -845,6 +967,17 @@
           esc(task.priority) + '</span>'
         : '<p><span class="empty-text">未设置</span></p>') +
       '</section>';
+    var today = todayDateStr();
+    var dueDate = task.dueDate || "";
+    var dueOverdue = isTaskOverdue(task);
+    var dueCompleted = task.status === COMPLETED_STATUS;
+    var dueHtml = '<section class="detail-section detail-due"><h4>截止日期</h4><p>' +
+      (dueDate
+        ? '<span class="due-value' + (dueOverdue ? " is-overdue" : "") + '">' + esc(dueDate) + '</span>' +
+          (dueOverdue ? '<span class="overdue-tag">已逾期</span>'
+            : (!dueCompleted && dueDate === today ? '<span class="due-today-tag">今天截止</span>' : ""))
+        : '<span class="empty-text">未设置</span>') +
+      '</p></section>';
     openModal(
       '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
@@ -854,6 +987,7 @@
       (statusDesc ? '<span class="status-desc-hint" title="' + esc(statusDesc) + '">' + esc(oneLine(statusDesc)) + '</span>' : "") +
       (task.archived ? '<span class="archived-tag">已归档</span>' : "") + '</div>' +
       priorityHtml +
+      dueHtml +
       '<section class="detail-section"><h4>项目/工作区</h4><p>' +
       (task.workspace ? nl2br(task.workspace) : '<span class="empty-text">未填写</span>') + '</p></section>' +
       '<section class="detail-section"><h4>目标</h4><p>' +
@@ -868,11 +1002,27 @@
       '<section class="detail-section"><h4>该任务日志（最近 30 条）</h4>' + logsHtml + '</section>' +
       '</div>' +
       '<div class="modal-foot">' +
+      '<button class="btn" data-action="duplicate-task" data-id="' + esc(id) + '">复制任务</button>' +
       '<button class="btn" data-action="close-modal">关闭</button>' +
       archiveButton +
       '<button class="btn btn-danger-ghost" data-action="delete-task" data-id="' + esc(id) + '">删除</button>' +
       '<button class="btn btn-primary" data-action="edit-task" data-id="' + esc(id) + '">编辑</button>' +
       '</div>');
+  }
+
+  function duplicateTask(id) {
+    var task = taskById(id);
+    if (!task) { toast("任务不存在（可能已被删除）", true); return; }
+    api("/api/tasks/" + encodeURIComponent(id) + "/duplicate", "POST").then(function (result) {
+      var created = result && result.task;
+      closeModal();
+      if (!created || !created.id) { toast("复制任务失败", true); return; }
+      return refresh().then(function () {
+        if (!taskById(created.id)) return;
+        openEditModal(created.id);
+        toast("任务已复制");
+      });
+    }).catch(function (err) { toast(err.message, true); });
   }
 
   function openDeleteConfirm(id) {
@@ -1012,12 +1162,16 @@
   function statusManagerRowsHtml() {
     return statusDraft.map(function (item, index) {
       var used = state.tasks.filter(function (t) { return t.status === item.name; }).length;
+      var locked = isProtectedStatus(item.orig);
       return '<div class="status-row status-row-full" data-orig="' + esc(item.orig) + '" data-color="' + esc(item.color) + '">' +
         '<div class="status-row-top">' +
-        '<input type="text" class="status-name-input" value="' + esc(item.name) + '" autocomplete="off" style="color:' + esc(item.color || colorFor(index)) + '">' +
+        '<input type="text" class="status-name-input" value="' + esc(item.name) + '" autocomplete="off" style="color:' + esc(item.color || colorFor(index)) + '"' +
+        (locked ? ' readonly title="核心状态不可重命名"' : '') + '>' +
         colorChipHtml("status", index, item.color) +
         '<span class="usage">' + used + ' 个任务</span>' +
-        '<button class="btn btn-sm btn-danger-ghost" data-action="delete-status" data-name="' + esc(item.name) + '">删除</button>' +
+        (locked
+          ? '<span class="core-status-tag" title="核心状态不可删除">核心状态</span>'
+          : '<button class="btn btn-sm btn-danger-ghost" data-action="delete-status" data-name="' + esc(item.name) + '">删除</button>') +
         '</div>' +
         '<textarea class="status-desc-input" rows="2" placeholder="状态说明">' + esc(item.desc) + '</textarea>' +
         '</div>';
@@ -1028,7 +1182,7 @@
     openModal(
       '<div class="modal-head"><h2>状态管理</h2><button class="icon-btn" data-action="close-status-mgmt">×</button></div>' +
       '<div class="modal-body">' +
-      '<p class="hint">可自由新增、重命名、删除状态，并为每种状态填写简短说明、选择主题色（右侧调色盘，作用于状态名文字与圆点；选「恢复默认」则跟随默认配色）。所有修改在点击「完成」后统一保存；删除操作也需保存后生效。</p>' +
+      '<p class="hint">「待处理 / 进行中 / 已完成」是核心状态，名称不可编辑且不可删除；其他状态可自由新增、重命名、删除。所有状态都可填写简短说明、选择主题色（右侧调色盘，作用于状态名文字与圆点；选「恢复默认」则跟随默认配色）。所有修改在点击「完成」后统一保存；删除操作也需保存后生效。</p>' +
       '<div class="status-rows">' + statusManagerRowsHtml() + '</div>' +
       '<div class="status-add"><input id="newStatusName" type="text" placeholder="新状态名称，回车或点击添加" autocomplete="off">' +
       '<button class="btn" data-action="add-status">添加</button></div>' +
@@ -1231,6 +1385,7 @@
   }
 
   function openDeleteStatusConfirm(name) {
+    if (isProtectedStatus(name)) { toast("核心状态不可删除", true); return; }
     // 此时弹窗仍是状态管理列表，先把未同步的编辑写回草稿，再打开确认框
     syncStatusDraftFromDom();
     var item = statusDraft.filter(function (it) { return it.name === name; })[0];
@@ -1261,6 +1416,7 @@
   }
 
   function confirmDeleteStatusRow(name) {
+    if (isProtectedStatus(name)) { toast("核心状态不可删除", true); return; }
     syncStatusDraftFromDom();
     statusDraft = statusDraft.filter(function (item) { return item.name !== name; });
     statusDeleted[name] = true;
@@ -1274,16 +1430,26 @@
     for (var i = 0; i < statusDraft.length; i++) {
       var name = statusDraft[i].name;
       if (!name) { toast("状态名称不能为空", true); return false; }
+      if (isProtectedStatus(statusDraft[i].orig) && name !== statusDraft[i].orig) {
+        toast("核心状态不可重命名", true);
+        return false;
+      }
       if (names[name]) { toast("状态名称重复：「" + name + "」", true); return false; }
       names[name] = true;
+    }
+    for (var deleted in statusDeleted) {
+      if (statusDeleted[deleted] && isProtectedStatus(deleted)) {
+        toast("核心状态不可删除", true);
+        return false;
+      }
     }
     return true;
   }
 
   function applyStatusDraft() {
     // 依序执行：删除 -> 新增 -> 重命名 -> 保存说明/主题色；任一步失败即中断并提示
-    if (!validateStatusDraft() || !validatePriorityDraft()) return Promise.reject(new Error("__invalid__"));
     syncDraftsFromDom();
+    if (!validateStatusDraft() || !validatePriorityDraft()) return Promise.reject(new Error("__invalid__"));
     var steps = [];
     Object.keys(statusDeleted).forEach(function (name) {
       steps.push(function () { return api("/api/statuses/delete", "POST", { name: name }); });
@@ -1529,6 +1695,11 @@
 
     switch (action) {
       case "new-task": openNewTask(); break;
+      case "set-due-filter":
+        state.dueFilter = el.getAttribute("data-due-filter") || "all";
+        render();
+        break;
+      case "set-due-date": setQuickDueDate(el); break;
       case "toggle-topmost": toggleTopmost(); break;
       case "save-new-task": saveNewTask(); break;
       case "manage-statuses": openStatusManager(); break;
@@ -1538,6 +1709,7 @@
       case "open-export-dir": openExportDir(); break;
       case "open-task": openTaskDetail(id); break;
       case "toggle-column": toggleColumn(el); break;
+      case "duplicate-task": duplicateTask(id); break;
       case "edit-task": openEditModal(id); break;
       case "save-edit-task": saveEditTask(id); break;
       case "archive-task": archiveTask(id); break;
@@ -1584,6 +1756,9 @@
       state.logRange = box.value;
       updateLogsList();
     }
+    if (box && (box.id === "ntDueDate" || box.id === "etDueDate")) {
+      syncDueQuickState(box.id);
+    }
   });
 
   document.addEventListener("input", function (ev) {
@@ -1599,6 +1774,9 @@
       state.logKeyword = t.value.trim();
       updateLogsList();
     }
+    if (t && (t.id === "ntDueDate" || t.id === "etDueDate")) {
+      syncDueQuickState(t.id);
+    }
   });
 
   document.addEventListener("keydown", function (ev) {
@@ -1612,6 +1790,7 @@
   // ---------- 初始化 ----------
 
   function init() {
+    lastToday = todayDateStr();
     var hash = (location.hash || "").replace("#", "");
     if (hash === "archive" || hash === "logs" || hash === "board") {
       state.view = hash;

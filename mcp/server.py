@@ -19,13 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 mcp = FastMCP(
     "kanban",
     instructions=(
-        "个人跨会话任务看板。已有任务按用户完整标题用 task_brief 精确读取目标、备注与完整有效历史；"
-        "已知 task_id 直接 get_task。未命中说明情况，不缩短标题或擅选其他任务。"
-        "仅明确要求系列查询时用 list_tasks。不将普通工作视为看板任务，不因查询创建。"
-        "进展通常一句话记录阶段成果、结论变化、阻塞或验收结果，不记琐碎步骤；"
-        "开始和阻塞时及时更新状态，验收通过后才能完成。"
-        "严禁篡改任务原有需求（goal）与备注（note）：仅用户明确要求时修改，"
-        "不改写、不补充、不删减，也不用进展覆盖。"
+        "个人跨会话任务看板。查任务：task_brief 按完整标题精确读（未命中直接说明，"
+        "不模糊匹配、不换任务），已知 id 用 get_task，list_tasks 仅限明确的系列查询。"
+        "普通工作不算看板任务，查询不创建。改文件前确认范围；方向变化或理解不一致时停下提问。"
+        "各工具的写入规则见其说明。"
     ),
 )
 BASE = None
@@ -195,26 +192,27 @@ def get_task(task_id: str) -> CallToolResult:
 
 @mcp.tool()
 def create_task(title: str, goal: str = "", note: str = "", status: str = "",
-                priority: str = "", workspace: str = "") -> CallToolResult:
-    """仅用户要求新增时创建。goal 写预期成果，note 写长期背景约束，不写流水账。默认首个状态；priority 来自配置，空值不设置；workspace 为可选项目目录。"""
+                priority: str = "", workspace: str = "", due_date: str = "") -> CallToolResult:
+    """仅用户要求新增时创建。goal 写预期成果，note 写长期背景约束，不写流水账。默认首个状态；priority 来自配置，空值不设置；workspace 为任务目标工作目录：填写后 Agent 在该目录工作，优先于会话默认工作区，避免产物落在默认目录；为空且会话工作区不含任务内容时，先向用户确认目标位置。due_date 为可选截止日期，格式 YYYY-MM-DD，只能填今天及以后，空值不设置。"""
     data = {"title": title, "goal": goal, "note": note,
-            "priority": priority, "workspace": workspace}
+            "priority": priority, "workspace": workspace, "dueDate": due_date}
     if status:
         data["status"] = status
     task = _api("/api/tasks", "POST", data)["task"]
     return _result({"ok": True, "task_id": task["id"], **{k: task[k] for k in
-                    ("title", "status", "priority", "workspace", "updatedAt")}})
+                    ("title", "status", "priority", "workspace", "dueDate", "updatedAt")}})
 
 
 @mcp.tool()
 def update_task(task_id: str, title: Optional[str] = None,
                 goal: Optional[str] = None, note: Optional[str] = None,
                 status: Optional[str] = None, priority: Optional[str] = None,
-                workspace: Optional[str] = None) -> CallToolResult:
-    """只更新传入字段；goal 为任务原有需求、note 为备注，两者严禁篡改：仅用户明确要求时才可修改，不擅自改写、补充或删减。进展用 add_progress；完成须验收；priority 为空时清除，workspace 为项目目录。"""
+                workspace: Optional[str] = None,
+                due_date: Optional[str] = None) -> CallToolResult:
+    """只更新传入字段；goal 为任务原有需求、note 为备注，两者严禁篡改：仅用户明确要求时才可修改，不擅自改写、补充或删减。进展用 add_progress；完成须验收；priority 为空时清除；workspace 为任务目标工作目录，填写后 Agent 在该目录工作，优先于会话默认工作区。due_date 为截止日期 YYYY-MM-DD，空字符串清除；已有逾期日期可原样保留，改成新日期只能填今天及以后。"""
     body = {k: v for k, v in
             {"title": title, "goal": goal, "note": note, "status": status,
-             "priority": priority, "workspace": workspace}.items()
+             "priority": priority, "workspace": workspace, "dueDate": due_date}.items()
             if v is not None}
     if not body:
         raise ValueError("至少提供一个待更新字段")
@@ -223,6 +221,24 @@ def update_task(task_id: str, title: Optional[str] = None,
     return _result({"ok": True, "task_id": task_id, "changed": result["changed"],
                     "updatedAt": task["updatedAt"],
                     "values": {k: task[k] for k in body}})
+
+
+@mcp.tool()
+def archive_task(task_id: str) -> CallToolResult:
+    """归档任务（不删除，可随时恢复）；仅在用户明确要求归档时调用。归档后默认查询不再返回，需 include_archived=True 才能读取。"""
+    result = _api(_task(task_id) + "/archive", "POST", {})
+    task = result["task"]
+    return _result({"ok": True, "task_id": task_id, "archived": bool(task.get("archived")),
+                    "changed": bool(result.get("changed")), "updatedAt": task["updatedAt"]})
+
+
+@mcp.tool()
+def restore_task(task_id: str) -> CallToolResult:
+    """从归档箱恢复任务；仅在用户明确要求恢复时调用。恢复后任务重新出现在默认列表与看板中。"""
+    result = _api(_task(task_id) + "/restore", "POST", {})
+    task = result["task"]
+    return _result({"ok": True, "task_id": task_id, "archived": bool(task.get("archived")),
+                    "changed": bool(result.get("changed")), "updatedAt": task["updatedAt"]})
 
 
 @mcp.tool()

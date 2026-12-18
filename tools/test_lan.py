@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as temp:
             s.bind(('127.0.0.1', 0))
             return s.getsockname()[1]
     backend_port = port()
-    env = dict(os.environ, TASK_BOARD_ISOLATED='1', TASK_BOARD_DATA_DIR=temp, TASK_BOARD_HOST='127.0.0.1', TASK_BOARD_PORT=str(backend_port), TASK_BOARD_ALLOWED_CLIENTS='127.0.0.1/32')
+    env = dict(os.environ, TASK_BOARD_ISOLATED='1', TASK_BOARD_DATA_DIR=temp, TASK_BOARD_HOST='127.0.0.1', TASK_BOARD_PORT=str(backend_port), TASK_BOARD_ALLOWED_CLIENTS='192.0.2.0/24')
     process = subprocess.Popen([sys.executable, str(root/'server.py')], env=env, stdout=subprocess.DEVNULL)
     base = 'http://127.0.0.1:%d' % backend_port
     try:

@@ -72,15 +72,17 @@ dsh plugin --profile desktop add dsh-mcp-connector
 ## 工具
 
 - `task_brief(title, include_archived=False)`：按用户提供的完整标题精确定位，一次读取完整任务和全部有效历史；不自动降级为模糊检索。归档任务需显式开启 include_archived。
-- `list_tasks(keyword, status, include_archived, limit=20, cursor="", detail=False)`：用于明确要求的系列检索/多任务列表；默认仅回 id、title、status、priority、workspace、updatedAt。返回 total 与 nextCursor；续页时保持筛选和 limit 不变，数据变化后从第一页重查。detail=True 返回完整任务字段，仍分页。limit 范围 1–100。
+- `list_tasks(keyword, status, include_archived, limit=20, cursor="", detail=False)`：用于明确要求的系列检索/多任务列表；默认仅回 id、title、status、priority、workspace、dueDate、updatedAt。返回 total 与 nextCursor；续页时保持筛选和 limit 不变，数据变化后从第一页重查。detail=True 返回完整任务字段，仍分页。limit 范围 1–100。
 - `get_task(task_id)`：已知 ID 时直接读取完整目标、备注、字段及全部有效历史，不必先列举任务。续办和归档恢复均不截断历史；仅排除纯 view 事件，保留创建、进展、变更前后值、归档/恢复等内容。日志按新到旧排列，logCount 为全部有效日志数。
 - `get_board_config()`：读取实际状态、状态说明和优先级选项，不硬编码默认状态名。
-- `create_task(title, goal, note, status, priority, workspace)`：创建任务。
-- `update_task(task_id, title, goal, note, status, priority, workspace)`：只更新指定字段，可变更状态与优先级；goal/note 仅在用户明确要求时修改。
+- `create_task(title, goal, note, status, priority, workspace, due_date="")`：创建任务。workspace 为任务目标工作目录（可选）：填写后 Agent 在该目录工作，优先于会话默认工作区，避免产物落在默认目录。due_date 为可选截止日期，格式 `YYYY-MM-DD`，只能填今天及以后；空值表示未设置。
+- `update_task(task_id, title, goal, note, status, priority, workspace, due_date=None)`：只更新指定字段，可变更状态、优先级与截止日期；goal/note 仅在用户明确要求时修改。workspace 语义同 create_task。due_date 为 `YYYY-MM-DD`，`""` 表示清除；已有逾期日期可原样保留，改成新日期只能填今天及以后。
+- `archive_task(task_id)`：归档任务，不删除，可随时恢复；仅在用户明确要求归档时调用。归档后默认查询不再返回，需 `include_archived=True` 读取。
+- `restore_task(task_id)`：从归档箱恢复任务；仅在用户明确要求恢复时调用。恢复后任务重新出现在默认列表与看板中。
 - `add_progress(task_id, text, status=None, request_id="")`：简短记录阶段成果、结论变化、阻塞或验收结果；可同时原子变更状态，不覆盖备注。开始执行和出现阻塞时及时更新状态，不将它们延迟到最终成果上报。
 - `set_status_description(name, description)`：修改状态说明，空字符串清除。
 
-写入成功只回精简确认，不再回显整条任务/日志。create_task 返回 task_id 及实际 title/status/priority/workspace/updatedAt（重名标题可能自动调整）；update_task 返回 changed、传入字段的服务端 values 与 updatedAt；add_progress 返回 task_id/log_id/at/status。错误以 MCP isError 传递。
+写入成功只回精简确认，不再回显整条任务/日志。create_task 返回 task_id 及实际 title/status/priority/workspace/dueDate/updatedAt（重名标题可能自动调整）；update_task 返回 changed、传入字段的服务端 values 与 updatedAt；archive_task/restore_task 返回 task_id、archived、changed 与 updatedAt；add_progress 返回 task_id/log_id/at/status。错误以 MCP isError 传递。
 
 成功响应同时提供一致的 structuredContent 与紧凑 JSON TextContent，避免 JSON 字符串被二次包装；客户端是否重复注入这两份表示需由该客户端验证，不能按网络字节直接换算模型费用。
 
@@ -104,7 +106,12 @@ request_id 为可选的不超过 128 字符的请求标识。同一次进度提�
 
 - stdio MCP 可与后端分机运行；通过 TASK_BOARD_URL 或 remote-url.txt 指向局域网后端。
 - 状态名来自看板配置，更新状态必须使用实际存在的状态值。
+- 「待处理 / 进行中 / 已完成」是核心状态，名称不可重命名、不可删除；`set_status_description` 仍可修改它们的说明文字。MCP 不提供状态增删、改名或主题色管理工具。
+- 「项目/工作区」是 Agent 的目标工作目录：任务填写该字段时优先于会话默认工作区，Agent 应在该目录工作；字段为空且会话工作区不含任务内容时，应先向用户确认目标位置。
+- 截止日期 `dueDate` 为可选 `YYYY-MM-DD`；截止当天不算逾期，过了当天 24 点才算逾期；已完成任务不参与期限逾期判定。设置新日期只能选今天及以后，未设置时为空字符串。
+- 页面「复制任务」调用后端 `POST /api/tasks/{id}/duplicate`：标题追加 `-copy`（重名自动编号），其余业务字段与原任务一致，新任务为未归档状态；MCP 不提供复制工具。
 - `update_task` 能修改“已完成”，但是否满足验收标准必须由 Agent 根据原需求和证据判断。
+- MCP 不提供删除任务接口，也不得通过后端 `DELETE /api/tasks/{id}` 绕过；删除任务仅限看板页面人工确认操作。Agent 需要收尾时按用户明确要求使用 `archive_task`，需要恢复时使用 `restore_task`。
 - MCP 使用已有的 `X-Board-Request: 1` 本地写入接口保护，不向外网开放服务。
 
 
@@ -119,6 +126,7 @@ TASK_BOARD_HOST=192.168.0.197 TASK_BOARD_PORT=8737 TASK_BOARD_ALLOWED_CLIENTS=19
 
 TASK_BOARD_DATA_DIR 可指定数据目录。显式指定端口时，占用会报错，不顺延。
 只绑定指定网卡；所有页面和 API 均检查客户端白名单及 Host，写入还校验同源 Origin 与 X-Board-Request。
+`TASK_BOARD_ALLOWED_CLIENTS` 接受逗号分隔的 CIDR，默认仅 `127.0.0.1/32`；`127.0.0.1` 与 `::1` 回环调用始终允许。局域网部署由使用者按自己的客户端地址配置，不依赖固定端口。
 这是受信局域网部署，不提供账户、TLS 或公网发布能力。
 
 客户端打开 http://192.168.0.197:8737/。本机 MCP 设置环境变量 TASK_BOARD_URL=http://192.168.0.197:8737，

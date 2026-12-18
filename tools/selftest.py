@@ -4,6 +4,7 @@
 用法：py selftest.py [服务地址，默认 http://127.0.0.1:8737]
 """
 
+import datetime
 import json
 import os
 import sys
@@ -99,6 +100,10 @@ def get_task(task_id):
 def main():
     title_a = "自检任务A-" + STAMP
     title_a2 = title_a + "-已改名"
+    today = datetime.date.today()
+    due_date_1 = (today + datetime.timedelta(days=3)).isoformat()
+    due_date_2 = (today + datetime.timedelta(days=5)).isoformat()
+    past_date = (today - datetime.timedelta(days=1)).isoformat()
 
     # 1. 健康检查
     status, data = req("GET", "/api/health")
@@ -112,16 +117,25 @@ def main():
     # 2. 初始状态包含预置状态
     status, data = req("GET", "/api/state")
     check("预置状态存在", "待处理" in data.get("statuses", []), data.get("statuses"))
+    for core_status in ("待处理", "进行中", "已完成"):
+        status, result = req("POST", "/api/statuses/rename",
+                             {"from": core_status, "to": core_status + "-改名"})
+        check("核心状态不可重命名：" + core_status, status == 409, (status, result))
+        status, result = req("POST", "/api/statuses/delete", {"name": core_status})
+        check("核心状态不可删除：" + core_status, status == 409, (status, result))
 
     # 3. 新增任务
     status, data = req("POST", "/api/tasks", {
         "title": title_a, "goal": "验证新增流程", "note": "自检脚本创建",
-        "status": "待处理", "priority": "高", "workspace": "D:/Project/selftest-a"})
+        "status": "待处理", "priority": "高", "workspace": "D:/Project/selftest-a",
+        "dueDate": due_date_1})
     check("新增任务", status == 200 and data.get("task", {}).get("id"), data)
     task_id = data.get("task", {}).get("id")
     check("新增任务带优先级", data.get("task", {}).get("priority") == "高", data.get("task"))
     check("新增任务带项目/工作区",
           data.get("task", {}).get("workspace") == "D:\\Project\\selftest-a", data.get("task"))
+    check("新增任务带截止日期", data.get("task", {}).get("dueDate") == due_date_1,
+          data.get("task"))
 
     # 3b. 写入后修订标记必须变化（否则前端轮询会漏掉更新）
     status, rev_data = req("GET", "/api/rev")
@@ -147,11 +161,25 @@ def main():
     # 6. 修改标题与备注
     status, data = req("PATCH", "/api/tasks/%s" % task_id,
                        {"title": title_a2, "note": "备注已修改", "status": "进行中",
-                        "workspace": "D:/Project/selftest"})
+                        "workspace": "D:/Project/selftest", "dueDate": due_date_2})
     check("修改任务", status == 200 and data.get("changed") is True, data)
     task = get_task(task_id)
     check("修改已生效", task and task.get("title") == title_a2 and task.get("status") == "进行中", task)
     check("项目/工作区已保存", task and task.get("workspace") == "D:\\Project\\selftest", task)
+    check("截止日期修改已保存", task and task.get("dueDate") == due_date_2, task)
+
+    status, data = req("GET", "/api/tasks?limit=100")
+    listed = [t for t in data.get("tasks", []) if t.get("id") == task_id]
+    check("任务列表摘要带截止日期",
+          status == 200 and listed and listed[0].get("dueDate") == due_date_2,
+          (status, listed))
+
+    status, data = req("PATCH", "/api/tasks/%s" % task_id, {"dueDate": "2026/01/01"})
+    check("非法截止日期格式被拒绝(400)", status == 400, (status, data))
+    status, data = req("PATCH", "/api/tasks/%s" % task_id, {"dueDate": past_date})
+    check("新截止日期早于今天被拒绝(400)", status == 400, (status, data))
+    status, data = req("POST", "/api/tasks", {"title": "非法日期任务-" + STAMP, "dueDate": past_date})
+    check("创建任务使用过去日期被拒绝(400)", status == 400, (status, data))
 
     # 7. 修改日志包含修改前后值
     status, data = req("GET", "/api/logs")
@@ -162,6 +190,11 @@ def main():
             for c in l.get("changes", []))
         for l in update_logs)
     check("修改日志含前后值", has_before_after, update_logs)
+    due_change = any(
+        any(c.get("field") == "dueDate" and c.get("from") == due_date_1 and c.get("to") == due_date_2
+            for c in l.get("changes", []))
+        for l in update_logs)
+    check("截止日期修改日志含前后值", due_change, update_logs)
 
     # 8. 日志按时间倒序
     times = [l.get("at") for l in data.get("logs", [])]

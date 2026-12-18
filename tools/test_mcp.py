@@ -6,6 +6,7 @@
 """
 import argparse
 import asyncio
+import datetime
 import hashlib
 import json
 import os
@@ -89,12 +90,12 @@ async def exercise(env, data_file, restart):
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             initialized = await session.initialize()
-            check("MCP initialize 返回完整历史及精确标题指导", "完整有效历史" in initialized.instructions and
-                  "完整标题" in initialized.instructions)
+            check("MCP initialize 返回完整标题及写入规则指导", "完整标题" in initialized.instructions and
+                  "各工具的写入规则" in initialized.instructions)
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            check("MCP tools/list 包含旧工具与新增工具", set(tools) == {
+            check("MCP tools/list 包含查询、写入与归档工具且不暴露删除", set(tools) == {
                 "list_tasks", "get_task", "task_brief", "get_board_config", "create_task",
-                "update_task", "add_progress", "set_status_description"})
+                "update_task", "archive_task", "restore_task", "add_progress", "set_status_description"})
 
             async def call(name, args=None, error=False):
                 global CALL_COUNT
@@ -127,7 +128,7 @@ async def exercise(env, data_file, restart):
                        "old_list_compact_chars": compact(old_list),
                        "new_list_compact_chars": compact({"tasks": new_tasks, "total": len(new_tasks), "nextCursor": ""})}
             check("列表摘要保留定位信息但不回显目标备注", all(set(t) == {
-                "id", "title", "status", "priority", "workspace", "updatedAt"} for t in new_tasks))
+                "id", "title", "status", "priority", "workspace", "dueDate", "updatedAt"} for t in new_tasks))
             check("列表未丢失快照任务", {t["id"] for t in new_tasks} == {t["id"] for t in old_list["tasks"]})
 
             # Snapshot histories must match every non-view event before any mutation.
@@ -153,11 +154,17 @@ async def exercise(env, data_file, restart):
             status_b = config["statuses"][-1]
             title = "MCP隔离精确标题-" + str(time.time_ns())
             goal, note = "完整目标" * 1000, "长期约束" * 1000
+            today = datetime.date.today()
+            due_date = (today + datetime.timedelta(days=3)).isoformat()
+            later_due_date = (today + datetime.timedelta(days=7)).isoformat()
+            past_date = (today - datetime.timedelta(days=1)).isoformat()
             created = await call("create_task", {"title": title, "goal": goal, "note": note,
-                               "priority": config["priorities"][0], "workspace": "D:/mcp-test", "status": status_a})
+                               "priority": config["priorities"][0], "workspace": "D:/mcp-test", "status": status_a,
+                               "due_date": due_date})
             task_id = created["task_id"]
             check("创建确认精简且返回实际规范化字段", created["title"] == title and
-                  created["workspace"] == "D:\\mcp-test" and "goal" not in created and "note" not in created)
+                  created["workspace"] == "D:\\mcp-test" and created["dueDate"] == due_date and
+                  "goal" not in created and "note" not in created)
             duplicate = await call("create_task", {"title": title})
             check("创建重名时返回实际去重标题", duplicate["title"] != title)
             exact = await call("task_brief", {"title": title})
@@ -170,7 +177,16 @@ async def exercise(env, data_file, restart):
             check("系列搜索与稳定分页", series["total"] == 2 and second["total"] == 2 and
                   second["tasks"][0]["id"] != series["tasks"][0]["id"] and not second["nextCursor"])
             detail = await call("list_tasks", {"keyword": title, "detail": True})
-            check("显式列表详情保留完整目标", any(t.get("goal") == goal for t in detail["tasks"]))
+            check("显式列表详情保留完整目标与截止日期",
+                  any(t.get("goal") == goal and t.get("dueDate") == due_date for t in detail["tasks"]))
+            due_updated = await call("update_task", {"task_id": task_id, "due_date": later_due_date})
+            check("MCP 更新截止日期并返回实际字段",
+                  due_updated["changed"] and due_updated["values"] == {"dueDate": later_due_date})
+            await call("update_task", {"task_id": task_id, "due_date": "2026/01/01"}, error=True)
+            await call("update_task", {"task_id": task_id, "due_date": past_date}, error=True)
+            due_cleared = await call("update_task", {"task_id": task_id, "due_date": ""})
+            check("MCP 可用空字符串清除截止日期",
+                  due_cleared["changed"] and due_cleared["values"] == {"dueDate": ""})
             await call("list_tasks", {"limit": 0}, error=True)
             await call("list_tasks", {"cursor": "not-a-cursor"}, error=True)
             await call("list_tasks", {"keyword": title, "limit": 2, "cursor": series["nextCursor"]}, error=True)
@@ -214,14 +230,28 @@ async def exercise(env, data_file, restart):
             check("续办读取全部进展而非最近三条", len(progress) == 7 and history["logCount"] == len(history["logs"]))
             check("状态变更历史保留 from/to", any(e.get("changes") == [
                 {"field": "status", "from": status_b, "to": status_a}] for e in history["logs"]))
-            http(base, "/api/tasks/" + task_id + "/archive", {}, "POST")
+            archived_result = await call("archive_task", {"task_id": task_id})
+            archived_again = await call("archive_task", {"task_id": task_id})
+            check("MCP 归档任务返回精简确认且重复归档幂等",
+                  archived_result["ok"] and archived_result["archived"] is True and
+                  archived_result["changed"] is True and "task" not in archived_result and
+                  archived_again["archived"] is True and archived_again["changed"] is False)
             hidden = await call("task_brief", {"title": title})
             archived = await call("task_brief", {"title": title, "include_archived": True})
             check("归档查询显式开启并读取完整历史", not hidden["found"] and archived["found"] and
                   len([e for e in archived["logs"] if e["type"] == "progress"]) == 7)
-            http(base, "/api/tasks/" + task_id + "/restore", {}, "POST")
+            restored_result = await call("restore_task", {"task_id": task_id})
+            restored_again = await call("restore_task", {"task_id": task_id})
+            check("MCP 恢复归档任务且重复恢复幂等",
+                  restored_result["ok"] and restored_result["archived"] is False and
+                  restored_result["changed"] is True and "task" not in restored_result and
+                  restored_again["archived"] is False and restored_again["changed"] is False)
             restored = await call("task_brief", {"title": title})
             check("从归档恢复后历史完整", restored["found"] and any(e["type"] == "restore" for e in restored["logs"]))
+            await call("delete_task", {"task_id": task_id}, error=True)
+            still_exists = await call("get_task", {"task_id": task_id})
+            check("MCP 不开放删除任务接口", "delete_task" not in tools and
+                  all("delete" not in name for name in tools) and still_exists["task"]["id"] == task_id)
             await call("set_status_description", {"name": status_a, "description": "隔离说明"})
             check("自定义配置可读写且不硬编码", (await call("get_board_config"))["statusDescriptions"][status_a] == "隔离说明")
             custom_status = "MCP临时自定义状态"

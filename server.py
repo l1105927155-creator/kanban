@@ -39,9 +39,11 @@ if "TASK_BOARD_PORT" in os.environ:
     PORT_RANGE = [int(os.environ["TASK_BOARD_PORT"])]
 ALLOWED_CLIENTS = [ipaddress.ip_network(value.strip()) for value in
                    os.environ.get("TASK_BOARD_ALLOWED_CLIENTS", "127.0.0.1/32").split(",") if value.strip()]
+LOOPBACK_CLIENTS = (ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1"))
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", HOST}
 
 DEFAULT_STATUSES = ["待处理", "进行中", "等待中", "已完成"]
+PROTECTED_STATUSES = ("待处理", "进行中", "已完成")
 DEFAULT_PRIORITIES = ["低", "中", "高"]
 
 # 目录浏览接口的根目录：只能在其内部逐级浏览，避免暴露服务端整盘
@@ -49,6 +51,7 @@ FS_ROOT = os.path.realpath(os.environ.get("TASK_BOARD_FS_ROOT") or os.path.expan
 MAX_DIRS = 500
 
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+DUE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # 是否记录“查看”日志：默认关闭以避免重复记录快速堆积；置为 True 可重新启用。
 # 说明：仅影响新产生的日志，历史查看日志仍可查询和清理。
@@ -112,6 +115,10 @@ def load_data():
     data.setdefault("version", 1)
     if not isinstance(data.get("statuses"), list) or not data["statuses"]:
         data["statuses"] = list(DEFAULT_STATUSES)
+    # 核心状态固定存在，供新建任务默认状态和已完成任务的期限筛选使用
+    for name in PROTECTED_STATUSES:
+        if name not in data["statuses"]:
+            data["statuses"].append(name)
     descs = data.get("statusDescriptions")
     if not isinstance(descs, dict):
         descs = {}
@@ -149,6 +156,10 @@ def load_data():
             task["priority"] = ""
         if not isinstance(task.get("workspace"), str):
             task["workspace"] = ""
+        try:
+            task["dueDate"] = normalize_due_date(task.get("dueDate", ""))
+        except ValueError:
+            task["dueDate"] = ""
     if not isinstance(data.get("logs"), list):
         data["logs"] = []
     return data
@@ -209,6 +220,28 @@ def normalize_workspace(value):
     if len(joined) == 2 and joined[1] == ":":
         return joined + "\\"
     return joined
+
+
+def normalize_due_date(value):
+    """校验截止日期（YYYY-MM-DD，可为空）；空字符串表示未设置。"""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("截止日期格式应为 YYYY-MM-DD")
+    value = value.strip()
+    if not value:
+        return ""
+    if not DUE_DATE_RE.fullmatch(value):
+        raise ValueError("截止日期格式应为 YYYY-MM-DD")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        raise ValueError("截止日期不是有效的日期")
+    return value
+
+
+def today_date_str():
+    return datetime.date.today().isoformat()
 
 
 def add_log(data, log_type, task, changes=None, snapshot=None):
@@ -388,7 +421,9 @@ class BoardHandler(BaseHTTPRequestHandler):
             return False
         address = ipaddress.ip_address(self.client_address[0])
         host = self.headers.get("Host", "").lower().split(":", 1)[0]
-        if host not in ALLOWED_HOSTS or not any(address in network for network in ALLOWED_CLIENTS):
+        if (host not in ALLOWED_HOSTS
+                or not (address in LOOPBACK_CLIENTS
+                        or any(address in network for network in ALLOWED_CLIENTS))):
             self._send_error_json(403, "客户端或访问地址不被允许")
             return False
         remote_file = os.path.join(APP_DIR, "remote-url.txt")
@@ -659,6 +694,9 @@ class BoardHandler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/tasks/([A-Za-z0-9_-]+)/restore", path)
         if m:
             return self._set_archive(m.group(1), False)
+        m = re.fullmatch(r"/api/tasks/([A-Za-z0-9_-]+)/duplicate", path)
+        if m:
+            return self._duplicate_task(m.group(1))
         if path == "/api/logs/cleanup":
             return self._cleanup_logs(body)
         if path == "/api/window/topmost":
@@ -745,7 +783,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             selected = tasks[offset:offset + limit]
             if values["detail"] != "1":
                 selected = [{k: t.get(k, "") for k in
-                             ("id", "title", "status", "priority", "workspace", "updatedAt")}
+                             ("id", "title", "status", "priority", "workspace", "dueDate", "updatedAt")}
                             for t in selected]
             next_cursor = ""
             if offset + limit < total:
@@ -762,6 +800,12 @@ class BoardHandler(BaseHTTPRequestHandler):
         workspace = normalize_workspace(body.get("workspace"))
         status = self._clean(body.get("status"))
         priority = self._clean(body.get("priority"))
+        try:
+            due_date = normalize_due_date(body.get("dueDate", ""))
+        except ValueError as exc:
+            return self._send_error_json(400, str(exc))
+        if due_date and due_date < today_date_str():
+            return self._send_error_json(400, "截止日期不能早于今天")
         with _lock:
             data = load_data()
             if status not in data["statuses"]:
@@ -778,6 +822,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "note": note,
                 "status": status,
                 "priority": priority,
+                "dueDate": due_date,
                 "createdAt": ts,
                 "updatedAt": ts,
                 "archived": False,
@@ -786,9 +831,48 @@ class BoardHandler(BaseHTTPRequestHandler):
             data["tasks"].append(task)
             add_log(data, "create", task,
                     snapshot={"title": title, "workspace": workspace, "goal": goal,
-                              "note": note, "status": status, "priority": priority})
+                              "note": note, "status": status, "priority": priority,
+                              "dueDate": due_date})
             save_data(data)
         return self._send_json({"task": task})
+
+    def _duplicate_task(self, task_id):
+        """复制任务：标题追加 -copy，业务字段保持一致；新任务为未归档状态。"""
+        with _lock:
+            data = load_data()
+            task = find_task(data, task_id)
+            if not task:
+                return self._send_error_json(404, "任务不存在")
+            title = unique_task_title(data, (task.get("title") or "") + "-copy")
+            status = task.get("status", "")
+            if status not in data["statuses"]:
+                status = data["statuses"][0]
+            priority = task.get("priority", "")
+            if priority not in data["priorities"]:
+                priority = ""
+            ts = now_iso()
+            copied = {
+                "id": gen_id("task-"),
+                "title": title,
+                "workspace": task.get("workspace", ""),
+                "goal": task.get("goal", ""),
+                "note": task.get("note", ""),
+                "status": status,
+                "priority": priority,
+                "dueDate": task.get("dueDate", ""),
+                "createdAt": ts,
+                "updatedAt": ts,
+                "archived": False,
+                "archivedAt": None,
+            }
+            data["tasks"].append(copied)
+            add_log(data, "create", copied,
+                    snapshot={"title": title, "workspace": copied["workspace"],
+                              "goal": copied["goal"], "note": copied["note"],
+                              "status": status, "priority": priority,
+                              "dueDate": copied["dueDate"]})
+            save_data(data)
+        return self._send_json({"task": copied})
 
     def _add_progress(self, task_id, body):
         message = self._clean_multiline(body.get("text"))
@@ -840,11 +924,20 @@ class BoardHandler(BaseHTTPRequestHandler):
         return self._send_json({"ok": True})
 
     def _update_task(self, task_id, body):
+        new_due_date = None
+        if "dueDate" in body:
+            try:
+                new_due_date = normalize_due_date(body.get("dueDate"))
+            except ValueError as exc:
+                return self._send_error_json(400, str(exc))
         with _lock:
             data = load_data()
             task = find_task(data, task_id)
             if not task:
                 return self._send_error_json(404, "任务不存在")
+            if ("dueDate" in body and new_due_date != task.get("dueDate", "")
+                    and new_due_date and new_due_date < today_date_str()):
+                return self._send_error_json(400, "截止日期不能早于今天")
             changes = []
             if "title" in body:
                 title = self._clean(body.get("title"))
@@ -883,6 +976,9 @@ class BoardHandler(BaseHTTPRequestHandler):
                 if priority != task.get("priority", ""):
                     changes.append({"field": "priority", "from": task.get("priority", ""), "to": priority})
                     task["priority"] = priority
+            if "dueDate" in body and new_due_date != task.get("dueDate", ""):
+                changes.append({"field": "dueDate", "from": task.get("dueDate", ""), "to": new_due_date})
+                task["dueDate"] = new_due_date
             if changes:
                 task["updatedAt"] = now_iso()
                 add_log(data, "update", task, changes=changes)
@@ -917,6 +1013,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "note": task.get("note", ""),
                 "status": task.get("status", ""),
                 "priority": task.get("priority", ""),
+                "dueDate": task.get("dueDate", ""),
                 "createdAt": task.get("createdAt"),
                 "archived": bool(task.get("archived")),
             })
@@ -983,6 +1080,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send_error_json(404, "状态不存在")
             if new == old:
                 return self._send_json({"statuses": data["statuses"], "renamed": 0})
+            if old in PROTECTED_STATUSES:
+                return self._send_error_json(409, "核心状态「%s」不可重命名" % old)
             if new in data["statuses"]:
                 return self._send_error_json(409, "状态名称已存在")
             idx = data["statuses"].index(old)
@@ -1011,6 +1110,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             data = load_data()
             if name not in data["statuses"]:
                 return self._send_error_json(404, "状态不存在")
+            if name in PROTECTED_STATUSES:
+                return self._send_error_json(409, "核心状态「%s」不可删除" % name)
             used = [t for t in data["tasks"] if t.get("status") == name]
             if used:
                 return self._send_error_json(

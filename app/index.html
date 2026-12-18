@@ -33,6 +33,14 @@
   <button class="tab" data-view="archive">归档箱 <span class="tab-count" id="countArchive">0</span></button>
   <button class="tab" data-view="logs">操作日志 <span class="tab-count" id="countLogs">0</span></button>
 </nav>
+<div class="board-filter-bar" id="boardFilterBar" hidden>
+  <span class="board-filter-name">任务期限</span>
+  <div class="board-filter-options" role="group" aria-label="任务期限筛选">
+    <button type="button" class="filter-chip active" data-action="set-due-filter" data-due-filter="all" aria-pressed="true">全部</button>
+    <button type="button" class="filter-chip" data-action="set-due-filter" data-due-filter="overdue" aria-pressed="false">已逾期</button>
+    <button type="button" class="filter-chip" data-action="set-due-filter" data-due-filter="notDue" aria-pressed="false">未逾期</button>
+  </div>
+</div>
 <main id="main"></main>
 <div id="modalRoot"></div>
 <div id="toastRoot"></div>
