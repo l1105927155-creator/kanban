@@ -189,3 +189,9 @@ MCP 本身保持 stdio，无须额外开放 MCP 网络端口；工具通过局�
 置顶通过 pywebview 桥操作当前原生窗口，不调用远程窗口控制接口。普通浏览器中隐藏置顶按钮。
 窗口图标通过 WinForms 原生 ICO 解码加载，优先使用 `%LOCALAPPDATA%\TaskBoard\app-icon.ico`。
 启动错误写入 `shell-error.log` 并弹窗显示。独立测试：`py tools/test_desktop.py`。
+
+### 看板状态排序
+
+拖动状态标题左侧的六点手柄，松开自动保存。聚焦手柄后也可用方向键移动。排序仅影响看板显示，所有客户端共享，新建任务默认状态和 MCP 状态列表顺序保持不变。
+
+`GET /api/state` 返回 `boardOrder`。网页通过 `POST /api/statuses/order` 提交原顺序 `previous` 和新顺序 `boardOrder`（完整状态名称数组）。原顺序过期或状态集合不符时返回 409。

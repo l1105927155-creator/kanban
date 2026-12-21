@@ -119,6 +119,10 @@ def load_data():
     for name in PROTECTED_STATUSES:
         if name not in data["statuses"]:
             data["statuses"].append(name)
+    order = data.get("boardOrder")
+    if isinstance(order, list):
+        data["boardOrder"] = list(dict.fromkeys(
+            [name for name in order if name in data["statuses"]] + data["statuses"]))
     descs = data.get("statusDescriptions")
     if not isinstance(descs, dict):
         descs = {}
@@ -622,6 +626,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 data = load_data()
             return self._send_json({
                 "statuses": data["statuses"],
+                "boardOrder": data.get("boardOrder", data["statuses"]),
                 "statusDescriptions": data.get("statusDescriptions", {}),
                 "statusColors": data.get("statusColors", {}),
                 "priorities": data.get("priorities", []),
@@ -703,6 +708,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._set_topmost(body)
         if path == "/api/statuses":
             return self._add_status(body)
+        if path == "/api/statuses/order":
+            return self._order_statuses(body)
         if path == "/api/statuses/rename":
             return self._rename_status(body)
         if path == "/api/statuses/description":
@@ -1069,6 +1076,19 @@ class BoardHandler(BaseHTTPRequestHandler):
             save_data(data)
         return self._send_json({"ok": True, "name": name, "color": colors.get(name, "")})
 
+    def _order_statuses(self, body):
+        order = body.get("boardOrder")
+        if not isinstance(order, list) or not all(isinstance(n, str) for n in order):
+            return self._send_error_json(400, "状态排序格式错误")
+        with _lock:
+            data = load_data()
+            current = data.get("boardOrder", data["statuses"])
+            if body.get("previous") != current or sorted(order) != sorted(current):
+                return self._send_error_json(409, "状态已变化，请刷新后重试")
+            data["boardOrder"] = order
+            save_data(data)
+        return self._send_json({"boardOrder": order})
+
     def _rename_status(self, body):
         old = self._clean(body.get("from"))
         new = self._clean(body.get("to"))
@@ -1086,6 +1106,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send_error_json(409, "状态名称已存在")
             idx = data["statuses"].index(old)
             data["statuses"][idx] = new
+            if "boardOrder" in data:
+                data["boardOrder"][data["boardOrder"].index(old)] = new
             descs = data.setdefault("statusDescriptions", {})
             if old in descs:
                 descs[new] = descs.pop(old)
@@ -1119,6 +1141,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             if len(data["statuses"]) <= 1:
                 return self._send_error_json(409, "至少需要保留一个状态")
             data["statuses"].remove(name)
+            if "boardOrder" in data:
+                data["boardOrder"].remove(name)
             data.get("statusDescriptions", {}).pop(name, None)
             data.get("statusColors", {}).pop(name, None)
             save_data(data)
@@ -1243,6 +1267,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 "exportedAt": now_iso(),
                 "version": data.get("version", 1),
                 "statuses": data["statuses"],
+                "boardOrder": data.get("boardOrder", data["statuses"]),
                 "statusDescriptions": data.get("statusDescriptions", {}),
                 "statusColors": data.get("statusColors", {}),
                 "priorities": data.get("priorities", []),

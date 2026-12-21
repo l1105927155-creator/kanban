@@ -159,3 +159,9 @@ TASK_BOARD_ISOLATED=1 为显式测试隔离开关：后端必须设置独立 TAS
 回退时先停远端并把最新 data.json 复制回本机，再移除 remote-url.txt，避免丢失迁移后写入。
 
 本机保留的 127.0.0.1 服务在配置 remote-url.txt 后仅转发请求，不再写入本机 data.json；旧书签和已启动的 MCP 也访问远端同一份数据。远端主机可用用户级 `task-board.service` 设置开机运行（`Linger=yes`），通过 `systemctl --user status/restart task-board.service` 管理；`tools/task-board.service` 仅为示例，使用时按实际路径与地址修改。
+
+### 看板状态排序
+
+拖动状态标题左侧的六点手柄，松开自动保存。聚焦手柄后也可用方向键移动。排序仅影响看板显示，所有客户端共享，新建任务默认状态和 MCP 状态列表顺序保持不变。
+
+`GET /api/state` 返回 `boardOrder`。网页通过 `POST /api/statuses/order` 提交原顺序 `previous` 和新顺序 `boardOrder`（完整状态名称数组）。原顺序过期或状态集合不符时返回 409。

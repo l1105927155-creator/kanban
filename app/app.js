@@ -176,6 +176,7 @@
 
   function applyServerData(results) {
     state.statuses = results[0].statuses || [];
+    state.boardOrder = results[0].boardOrder || state.statuses;
     state.statusDescriptions = results[0].statusDescriptions || {};
     state.statusColors = results[0].statusColors || {};
     state.priorities = results[0].priorities || [];
@@ -197,6 +198,7 @@
   function syncFromServer() {
     // 轮询触发的静默同步：失败不打扰用户；日志页只刷新列表，避免打断筛选输入
     return loadServerData().then(function (results) {
+      if (sorting) return;
       applyServerData(results);
       if (state.view === "logs" && document.getElementById("logsList")) {
         renderTabs();
@@ -208,7 +210,7 @@
   }
 
   function pollTick() {
-    if (document.hidden || pollBusy) return;
+    if (document.hidden || sorting || pollBusy) return;
     pollBusy = true;
     var today = todayDateStr();
     if (lastToday && today !== lastToday) {
@@ -323,8 +325,111 @@
     }
   }
 
+  var sorting = false;
+
+  function moveColumn(column, target, keyboard) {
+    var board = column.parentNode;
+    var previous = state.boardOrder;
+    var order = previous.slice();
+    var from = order.indexOf(column.dataset.status);
+    var to = order.indexOf(target.dataset.status);
+    if (from === to || from < 0 || to < 0) return;
+    order.splice(to, 0, order.splice(from, 1)[0]);
+    var next = column.nextSibling;
+    board.insertBefore(column, from < to ? target.nextSibling : target);
+    if (keyboard) column.querySelector(".sort-grip").focus();
+    sorting = true;
+    api("/api/statuses/order", "POST", { previous: previous, boardOrder: order })
+      .then(function () {
+        state.boardOrder = order;
+        toast("状态排序已保存");
+      }).catch(function (err) {
+        board.insertBefore(column, next);
+        toast("排序未保存：" + err.message, true);
+        return refresh();
+      }).finally(function () { sorting = false; });
+  }
+
+  document.addEventListener("keydown", function (ev) {
+    if (!ev.target.matches(".sort-grip") || sorting) return;
+    var step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[ev.key];
+    if (!step) return;
+    ev.preventDefault();
+    var column = ev.target.closest(".column");
+    var target = step < 0 ? column.previousElementSibling : column.nextElementSibling;
+    if (target) moveColumn(column, target, true);
+  });
+
+  document.addEventListener("pointerdown", function (ev) {
+    var grip = ev.target.closest(".sort-grip");
+    if (!grip || sorting || ev.button !== 0 || !ev.isPrimary) return;
+    var column = grip.closest(".column");
+    var board = column.parentNode;
+    var ghost, target, frame;
+    var x = ev.clientX, y = ev.clientY;
+    sorting = true;
+    grip.setPointerCapture(ev.pointerId);
+
+    function highlight() {
+      var hit = document.elementFromPoint(x, y);
+      var item = hit && hit.closest(".column");
+      if (target) target.classList.remove("sort-before", "sort-after");
+      target = item && item.parentNode === board && item !== column ? item : null;
+      if (target) {
+        var after = column.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING;
+        target.classList.add(after ? "sort-after" : "sort-before");
+      }
+    }
+
+    function scrollEdge() {
+      var rect = board.getBoundingClientRect();
+      if (y >= rect.top && y <= rect.bottom) {
+        var delta = y < rect.top + 36 ? -10 : y > rect.bottom - 36 ? 10 : 0;
+        if (delta) {
+          board.scrollTop += delta;
+          highlight();
+        }
+      }
+      frame = requestAnimationFrame(scrollEdge);
+    }
+
+    grip.onpointermove = function (e) {
+      x = e.clientX;
+      y = e.clientY;
+      if (!ghost) {
+        if (Math.hypot(x - ev.clientX, y - ev.clientY) < 5) return;
+        ghost = column.querySelector(".column-head").cloneNode(true);
+        ghost.classList.add("sort-ghost");
+        ghost.setAttribute("aria-hidden", "true");
+        document.body.appendChild(ghost);
+        column.classList.add("sort-source");
+        scrollEdge();
+      }
+      ghost.style.left = Math.min(x + 12, window.innerWidth - ghost.offsetWidth - 6) + "px";
+      ghost.style.top = y - 22 + "px";
+      highlight();
+    };
+
+    function finish(e) {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", escape);
+      grip.onpointermove = grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = null;
+      if (grip.hasPointerCapture(ev.pointerId)) grip.releasePointerCapture(ev.pointerId);
+      sorting = false;
+      if (!ghost) return;
+      ghost.remove();
+      column.classList.remove("sort-source");
+      if (target) target.classList.remove("sort-before", "sort-after");
+      if (e.type === "pointerup" && target && column.isConnected) moveColumn(column, target);
+    }
+    function escape(e) { if (e.key === "Escape") finish(e); }
+    document.addEventListener("keydown", escape);
+    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = finish;
+  });
+
   function renderBoard() {
-    var columns = state.statuses.map(function (name, index) {
+    var columns = (state.boardOrder || state.statuses).map(function (name) {
+      var index = state.statuses.indexOf(name);
       var list = state.tasks.filter(function (t) {
         return !t.archived && t.status === name && matchSearch(t) && matchDueFilter(t);
       }).sort(function (a, b) {
@@ -345,7 +450,9 @@
         ? '<div class="column-desc" title="' + esc(desc) + '">' + esc(oneLine(desc)) + '</div>'
         : "";
       return '<section class="column' + (expanded ? " expanded" : "") + '" data-status="' + esc(name) + '">' +
-        '<header class="column-head"><span class="dot" style="background:' + statusColor(name, index) + '"></span>' +
+        '<header class="column-head">' +
+        '<button class="sort-grip" title="拖动排序，或使用方向键移动" aria-label="移动状态 ' + esc(name) + '"></button>' +
+        '<span class="dot" style="background:' + statusColor(name, index) + '"></span>' +
         '<span class="column-name" style="color:' + statusColor(name, index) + '">' + esc(name) + '</span>' +
         '<span class="column-count">' + list.length + '</span>' + expandBtn + '</header>' +
         descHtml +
