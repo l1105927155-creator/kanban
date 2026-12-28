@@ -1777,7 +1777,44 @@
 
   // ---------- 事件 ----------
 
+  var suppressTaskClick = false;
+  document.addEventListener("pointerdown", function (ev) {
+    suppressTaskClick = false;
+    var bridge = window.pywebview && window.pywebview.api;
+    if (!bridge || !bridge.drag_task || ev.pointerType !== "mouse" || ev.button !== 0) return;
+    var card = ev.target.closest(".card, .archive-main");
+    if (!card) return;
+    var task = taskById(card.dataset.id);
+    if (!task) return;
+    ev.preventDefault();
+    card.setPointerCapture(ev.pointerId);
+
+    function stop(e) {
+      if (e.pointerId !== ev.pointerId) return;
+      card.removeEventListener("pointermove", move);
+      card.removeEventListener("lostpointercapture", stop);
+    }
+
+    function move(e) {
+      if (e.pointerId !== ev.pointerId || !(e.buttons & 1)) return;
+      if (Math.hypot(e.clientX - ev.clientX, e.clientY - ev.clientY) < 6) return;
+      stop(e);
+      card.releasePointerCapture(e.pointerId);
+      suppressTaskClick = true;
+      bridge.drag_task(task).catch(function (err) {
+        toast("拖拽保存失败：" + err.message, true);
+      });
+    }
+
+    card.addEventListener("pointermove", move);
+    card.addEventListener("lostpointercapture", stop);
+  });
+
   document.addEventListener("click", function (ev) {
+    if (suppressTaskClick && ev.detail) {
+      suppressTaskClick = false;
+      return;
+    }
     var target = ev.target;
 
     // 点击类型下拉以外的区域时收起下拉

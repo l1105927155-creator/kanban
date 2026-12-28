@@ -14,10 +14,22 @@ import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shell import create_frontend
+from shell import create_frontend, task_filename, write_task_file
 
 
 class DesktopTests(unittest.TestCase):
+    def test_task_export(self):
+        task = {"id": "task-1", "title": "../计划:周五?", "note": "第一行\n第二行",
+                "archived": False, "extra": [{"value": None}]}
+        with tempfile.TemporaryDirectory() as folder:
+            path = write_task_file(folder, task)
+            self.assertEqual(path, Path(folder, ".._计划_周五_.json"))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), task)
+        self.assertEqual(task_filename("项目计划"), "项目计划.json")
+        self.assertEqual(task_filename("con.txt"), "_con.txt.json")
+        self.assertEqual(task_filename(" ... "), "任务.json")
+        self.assertEqual(task_filename("😀" * 200), "😀" * 70 + ".json")
+
     def test_local_assets_and_remote_api(self):
         seen = []
 

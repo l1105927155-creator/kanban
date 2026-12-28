@@ -7,7 +7,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import sys
+import tempfile
 import threading
 from urllib.parse import urlsplit
 
@@ -81,6 +83,21 @@ def create_frontend(upstream, app_dir=None):
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 
 
+def task_filename(title):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip().rstrip(". ")
+    # Limit UTF-16 length to leave space for the temporary directory on Windows.
+    name = name.encode("utf-16-le")[:280].decode("utf-16-le", "ignore").rstrip(". ")
+    if re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", name.split(".")[0].rstrip(), re.I):
+        name = "_" + name
+    return (name or "任务") + ".json"
+
+
+def write_task_file(folder, task):
+    path = Path(folder) / task_filename(task["title"])
+    path.write_text(json.dumps(task, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
 class WindowApi:
     def __init__(self):
         self._hwnd = None
@@ -95,7 +112,31 @@ class WindowApi:
         u.SetWindowPos.restype = wintypes.BOOL
 
     def _bind(self, window):
-        self._hwnd = window.native.Handle.ToInt64()
+        self._form = window.native
+        self._hwnd = self._form.Handle.ToInt64()
+
+    def drag_task(self, task):
+        from System import Action, Array, String
+        from System.Windows.Forms import Control, DataFormats, DataObject, DragDropEffects, MouseButtons
+
+        with tempfile.TemporaryDirectory(prefix="board-") as folder:
+            path = write_task_file(folder, task)
+
+            # OLE drag-and-drop must run on the window's STA thread.
+            errors = []
+
+            def start_drag():
+                try:
+                    if Control.MouseButtons == MouseButtons.Left:
+                        data = DataObject()
+                        data.SetData(DataFormats.FileDrop, Array[String]([str(path)]))
+                        self._form.DoDragDrop(data, DragDropEffects.Copy)
+                except Exception as exc:
+                    errors.append(exc)
+
+            self._form.Invoke(Action(start_drag))
+            if errors:
+                raise errors[0]
 
     def get_state(self):
         supported = bool(self._hwnd and self._user32.IsWindow(self._hwnd))
