@@ -538,11 +538,22 @@ body {
 .modal.no-anim { animation: none; }
 
 .modal-head {
+  position: relative;
   display: flex;
   align-items: center;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
   flex: none;
+}
+.copy-feedback {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+@media (max-width: 380px) {
+  .copy-feedback { position: static; transform: none; margin-left: 8px; }
+  .copy-feedback .toast { padding: 5px 8px; }
 }
 .modal-head h2 { margin: 0; font-size: 15.5px; font-weight: 600; }
 .modal-head .icon-btn { margin-left: auto; }

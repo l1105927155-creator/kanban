@@ -275,8 +275,8 @@
 
   // ---------- Toast ----------
 
-  function toast(message, isError) {
-    var root = document.getElementById("toastRoot");
+  function toast(message, isError, container) {
+    var root = container || document.getElementById("toastRoot");
     var el = document.createElement("div");
     el.className = "toast" + (isError ? " toast-error" : "");
     el.textContent = message;
@@ -1086,7 +1086,7 @@
         : '<span class="empty-text">未设置</span>') +
       '</p></section>';
     openModal(
-      '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
+      '<div class="modal-head"><h2>任务详情</h2><div class="copy-feedback" role="status"></div><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
       '<div class="detail-heading">' +
       '<h3 class="detail-title"><button type="button" data-action="copy-title" title="点击复制标题">' + esc(task.title) + '</button></h3>' +
@@ -1121,6 +1121,7 @@
   }
 
   async function copyDetailText(text, label) {
+    var feedback = document.querySelector(".copy-feedback");
     try {
       await navigator.clipboard.writeText(text);
     } catch (err) {
@@ -1141,7 +1142,8 @@
         if (previous) previous.focus();
       }
     }
-    toast(label + "已复制");
+    if (feedback) feedback.replaceChildren();
+    toast(label + "已复制", false, feedback);
   }
 
   function duplicateTask(id) {
