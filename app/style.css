@@ -630,7 +630,15 @@ body {
 
 /* 详情 */
 
-.detail-title { margin: 0 0 6px; font-size: 16.5px; line-height: 1.45; word-break: break-word; }
+.detail-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 6px; }
+.detail-heading button {
+  padding: 0; border: 0; background: none; color: inherit; font: inherit;
+  text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+.detail-heading .detail-id { color: var(--text-secondary); font-size: 12px; }
+.detail-id::before { content: "ID "; }
+.detail-heading button:hover { color: var(--accent); text-decoration: underline; }
+.detail-title { margin: 0; font-size: 16.5px; line-height: 1.45; word-break: break-word; }
 .detail-status {
   display: flex;
   align-items: center;

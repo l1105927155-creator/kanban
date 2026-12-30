@@ -1088,7 +1088,10 @@
     openModal(
       '<div class="modal-head"><h2>任务详情</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
       '<div class="modal-body">' +
-      '<h3 class="detail-title">' + esc(task.title) + '</h3>' +
+      '<div class="detail-heading">' +
+      '<h3 class="detail-title"><button type="button" data-action="copy-title" title="点击复制标题">' + esc(task.title) + '</button></h3>' +
+      '<button type="button" class="detail-id" data-action="copy-id" title="点击复制任务 ID">' + esc(task.id) + '</button>' +
+      '</div>' +
       '<div class="detail-status"><span class="dot" style="background:' + statusColor(task.status, statusIndex) + '"></span>' +
       '<span style="color:' + statusColor(task.status, statusIndex) + ';font-weight:600">' + esc(task.status) + '</span>' +
       (statusDesc ? '<span class="status-desc-hint" title="' + esc(statusDesc) + '">' + esc(oneLine(statusDesc)) + '</span>' : "") +
@@ -1115,6 +1118,30 @@
       '<button class="btn btn-danger-ghost" data-action="delete-task" data-id="' + esc(id) + '">删除</button>' +
       '<button class="btn btn-primary" data-action="edit-task" data-id="' + esc(id) + '">编辑</button>' +
       '</div>');
+  }
+
+  async function copyDetailText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      // 局域网 HTTP 页面可能无法使用 Clipboard API。
+      var input = document.createElement("textarea");
+      input.value = text;
+      input.style.cssText = "position:fixed;left:-9999px";
+      var previous = document.activeElement;
+      document.body.appendChild(input);
+      try {
+        input.select();
+        if (!document.execCommand("copy")) throw new Error();
+      } catch (error) {
+        toast("复制失败，请检查剪贴板权限", true);
+        return;
+      } finally {
+        input.remove();
+        if (previous) previous.focus();
+      }
+    }
+    toast(label + "已复制");
   }
 
   function duplicateTask(id) {
@@ -1853,6 +1880,8 @@
       case "open-export-dir": openExportDir(); break;
       case "open-task": openTaskDetail(id); break;
       case "toggle-column": toggleColumn(el); break;
+      case "copy-title": copyDetailText(el.textContent, "标题"); break;
+      case "copy-id": copyDetailText(el.textContent, "任务 ID"); break;
       case "duplicate-task": duplicateTask(id); break;
       case "edit-task": openEditModal(id); break;
       case "save-edit-task": saveEditTask(id); break;
