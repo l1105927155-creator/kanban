@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 mcp = FastMCP(
     "kanban",
     instructions=(
-        "个人跨会话任务看板。查任务：task_brief 按完整标题精确读（未命中直接说明，"
-        "不模糊匹配、不换任务），已知 id 用 get_task，list_tasks 仅限明确的系列查询。"
-        "普通工作不算看板任务，查询不创建。改文件前确认范围；方向变化或理解不一致时停下提问。"
+        "个人跨会话任务看板。查任务：task_brief 按完整标题精确读取，"
+        "已知 task_id 用 get_task，list_tasks 仅用于明确的系列查询。"
+        "改文件前确认范围；方向变化或理解不一致时停下提问。"
         "各工具的写入规则见其说明。"
     ),
 )
