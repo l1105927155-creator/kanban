@@ -170,7 +170,10 @@ def main():
         icon = Path(os.environ["LOCALAPPDATA"]) / "TaskBoard" / "app-icon.ico"
         if not icon.is_file():
             icon = ROOT / "app" / "favicon.ico"
-        webview.start(gui="edgechromium", icon=str(icon))
+        # WebView2 隐私模式可能阻止复制内容进入 Windows 剪贴板历史。
+        profile = Path(os.environ["LOCALAPPDATA"]) / "TaskBoard" / "WebView2"
+        profile.mkdir(parents=True, exist_ok=True)
+        webview.start(gui="edgechromium", icon=str(icon), private_mode=False, storage_path=str(profile))
     finally:
         server.shutdown()
         server.server_close()
