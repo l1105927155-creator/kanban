@@ -15,6 +15,7 @@ import subprocess
 import pathlib
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else None
 _test_dir = None
@@ -146,6 +147,15 @@ def main():
     task = get_task(task_id) if task_id else None
     check("新增后可见", task is not None and task.get("title") == title_a, task)
 
+    query = urlencode({"keyword": title_a, "exclude_status": "已完成", "priority": "高",
+                       "due_from": due_date_1, "due_to": due_date_1})
+    status, matches = req("GET", "/api/state?matches_only=1&" + query)
+    check("看板按标题、未完成、优先级和日期组合筛选",
+          status == 200 and matches == {"matchedTaskIds": [task_id]}, matches)
+    status, page = req("GET", "/api/tasks?" + query)
+    check("看板和任务列表筛选一致",
+          status == 200 and [t["id"] for t in page["tasks"]] == matches["matchedTaskIds"], page)
+
     # 5. 打开详情默认不新增“查看”日志
     status, logs_snapshot = req("GET", "/api/logs")
     logs_before = len(logs_snapshot.get("logs", []))
@@ -218,6 +228,14 @@ def main():
     status, _ = req("POST", "/api/tasks/%s/archive" % task_id)
     task = get_task(task_id)
     check("归档任务", status == 200 and task and task.get("archived") is True, task)
+    status, _ = req("PATCH", "/api/tasks/%s" % task_id, {"note": "不应写入"})
+    check("归档任务拒绝修改", status == 409)
+    status, _ = req("POST", "/api/tasks/%s/progress" % task_id, {"text": "不应写入"})
+    check("归档任务拒绝进展", status == 409)
+    status, _ = req("DELETE", "/api/tasks/%s" % task_id)
+    check("归档任务拒绝删除", status == 409)
+    status, _ = req("POST", "/api/tasks", {"title": title_a2})
+    check("归档标题拒绝重名", status == 409)
     status, _ = req("POST", "/api/tasks/%s/restore" % task_id)
     task = get_task(task_id)
     check("恢复任务", status == 200 and task and task.get("archived") is False, task)
@@ -337,6 +355,24 @@ def main():
           len(left) == base_count - len(junk_ids)
           and not any(l.get("taskId") in (task_id, task_b) for l in left),
           (base_count, len(left)))
+
+    if _test_dir is not None:
+        path = pathlib.Path(_test_dir.name) / "data.json"
+        original = path.read_bytes()
+        for field in ("status", "priority"):
+            status, result = req("POST", "/api/tasks", {"title": "无效配置", field: "不存在-" + STAMP})
+            check("拒绝未知 " + field, status == 400 and path.read_bytes() == original, result)
+        for broken in (b"{", b"[]", b'{"tasks":{},"logs":[]}', b"\xff"):
+            path.write_bytes(broken)
+            status, result = req("POST", "/api/tasks", {"title": "不得覆盖"})
+            check("损坏时拒绝写入并保留原件", status == 503 and "data.json" in result["error"]
+                  and path.read_bytes() == broken, result)
+        path.unlink()
+        status, result = req("GET", "/api/state")
+        check("运行中数据文件丢失时不重建", status == 503 and not path.exists(), result)
+        path.write_bytes(original)
+        status, result = req("GET", "/api/state")
+        check("恢复有效文件后可读取", status == 200, result)
 
     print()
     print("自检完成：通过 %d 项，失败 %d 项" % (passed, failed))

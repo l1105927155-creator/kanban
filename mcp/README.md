@@ -72,17 +72,19 @@ dsh plugin --profile desktop add dsh-mcp-connector
 ## 工具
 
 - `task_brief(title, include_archived=False)`：按用户提供的完整标题精确定位，一次读取完整任务和全部有效历史；不自动降级为模糊检索。归档任务需显式开启 include_archived。
-- `list_tasks(keyword, status, include_archived, limit=20, cursor="", detail=False)`：用于明确要求的系列检索/多任务列表；默认仅回 id、title、status、priority、workspace、dueDate、updatedAt。返回 total 与 nextCursor；续页时保持筛选和 limit 不变，数据变化后从第一页重查。detail=True 返回完整任务字段，仍分页。limit 范围 1–100。
+- `list_tasks` 用于系列查询和组合筛选。例如「未完成的 ABC 系列任务」传 `{"keyword":"ABC","exclude_status":["已完成"]}`。keyword 仅匹配标题，忽略大小写。status 可传单个状态或数组，exclude_status 为排除状态数组，priority 为优先级数组（`[""]` 匹配未设置）。同类多选取并集，条件间取交集。
+  - due_from、due_to 为可单独指定的 YYYY-MM-DD，含边界。due_filter 默认 all，overdue 和 not_overdue 都排除已完成及无截止日期的任务，今天截止属于未逾期。
+  - 默认排除归档，include_archived=True 包含归档。摘要含 id、title、status、priority、workspace、dueDate、updatedAt、archived。detail=True 返回完整任务字段，不含日志。limit 默认 20，范围 1–100。将 nextCursor 作为下一页 cursor，保持其他参数不变，空字符串表示结束。数据变化导致游标失效时从第一页重查。
 - `get_task(task_id)`：已知 ID 时直接读取完整目标、备注、字段及全部有效历史，不必先列举任务。续办和归档恢复均不截断历史；仅排除纯 view 事件，保留创建、进展、变更前后值、归档/恢复等内容。日志按新到旧排列，logCount 为全部有效日志数。
 - `get_board_config()`：读取实际状态、状态说明和优先级选项，不硬编码默认状态名。
-- `create_task(title, goal, note, status, priority, workspace, due_date="")`：创建任务。workspace 为任务目标工作目录（可选）：填写后 Agent 在该目录工作，优先于会话默认工作区，避免产物落在默认目录。due_date 为可选截止日期，格式 `YYYY-MM-DD`，只能填今天及以后；空值表示未设置。
-- `update_task(task_id, title, goal, note, status, priority, workspace, due_date=None)`：只更新指定字段，可变更状态、优先级与截止日期；goal/note 仅在用户明确要求时修改。workspace 语义同 create_task。due_date 为 `YYYY-MM-DD`，`""` 表示清除；已有逾期日期可原样保留，改成新日期只能填今天及以后。
-- `archive_task(task_id)`：归档任务，不删除，可随时恢复；仅在用户明确要求归档时调用。归档后默认查询不再返回，需 `include_archived=True` 读取。
+- `create_task(title, goal, note, status, priority, workspace, due_date="")`：创建任务。状态为空时使用首个配置状态，优先级为空时不设置。不存在的状态或优先级会被拒绝，请核对回执。workspace 为任务目标工作目录（可选）：填写后 Agent 在该目录工作，优先于会话默认工作区，避免产物落在默认目录。due_date 为可选截止日期，格式 `YYYY-MM-DD`，只能填今天及以后；空值表示未设置。
+- `update_task(task_id, title, goal, note, status, priority, workspace, due_date=None)`：省略或 null 表示保留原值，空字符串清除可选文本、优先级或截止日期。可变更状态、优先级与截止日期；goal/note 仅在用户明确要求时修改。workspace 语义同 create_task。due_date 为 `YYYY-MM-DD`，`""` 表示清除；已有逾期日期可原样保留，改成新日期只能填今天及以后。
+- `archive_task(task_id)`：归档任务，不删除，可随时恢复；仅在用户明确要求归档时调用。归档后只读，修改前须先恢复。按 ID 可直接读取，按标题或列表查询需 `include_archived=True`。
 - `restore_task(task_id)`：从归档箱恢复任务；仅在用户明确要求恢复时调用。恢复后任务重新出现在默认列表与看板中。
 - `add_progress(task_id, text, status=None, request_id="")`：简短记录阶段成果、结论变化、阻塞或验收结果；可同时原子变更状态，不覆盖备注。开始执行和出现阻塞时及时更新状态，不将它们延迟到最终成果上报。
 - `set_status_description(name, description)`：修改状态说明，空字符串清除。
 
-写入成功只回精简确认，不再回显整条任务/日志。create_task 返回 task_id 及实际 title/status/priority/workspace/dueDate/updatedAt（重名标题可能自动调整）；update_task 返回 changed、传入字段的服务端 values 与 updatedAt；archive_task/restore_task 返回 task_id、archived、changed 与 updatedAt；add_progress 返回 task_id/log_id/at/status。错误以 MCP isError 传递。
+写入成功只回精简确认，不再回显整条任务/日志。create_task 返回 task_id 及实际 title/status/priority/workspace/dueDate/updatedAt（创建、改名与已有标题冲突时返回 409，归档标题也占用）；update_task 返回 changed、传入字段的服务端 values 与 updatedAt；archive_task/restore_task 返回 task_id、archived、changed 与 updatedAt；add_progress 返回 task_id/log_id/at/status。错误以 MCP isError 传递。
 
 成功响应同时提供一致的 structuredContent 与紧凑 JSON TextContent，避免 JSON 字符串被二次包装；客户端是否重复注入这两份表示需由该客户端验证，不能按网络字节直接换算模型费用。
 
@@ -110,7 +112,7 @@ request_id 为可选的不超过 128 字符的请求标识。同一次进度提�
 - 「项目/工作区」是 Agent 的目标工作目录：任务填写该字段时优先于会话默认工作区，Agent 应在该目录工作；字段为空且会话工作区不含任务内容时，应先向用户确认目标位置。
 - 截止日期 `dueDate` 为可选 `YYYY-MM-DD`；截止当天不算逾期，过了当天 24 点才算逾期；已完成任务不参与期限逾期判定。设置新日期只能选今天及以后，未设置时为空字符串。
 - 页面「复制任务」调用后端 `POST /api/tasks/{id}/duplicate`：标题追加 `-copy`（重名自动编号），其余业务字段与原任务一致，新任务为未归档状态；MCP 不提供复制工具。
-- `update_task` 能修改“已完成”，但是否满足验收标准必须由 Agent 根据原需求和证据判断。
+- 只有用户明确验收通过，Agent 才可设为「已完成」。可交付时使用已配置的「待验收」，没有该状态则保持原状态并请用户验收。
 - MCP 不提供删除任务接口，也不得通过后端 `DELETE /api/tasks/{id}` 绕过；删除任务仅限看板页面人工确认操作。Agent 需要收尾时按用户明确要求使用 `archive_task`，需要恢复时使用 `restore_task`。
 - MCP 使用已有的 `X-Board-Request: 1` 本地写入接口保护，不向外网开放服务。
 
@@ -165,3 +167,5 @@ TASK_BOARD_ISOLATED=1 为显式测试隔离开关：后端必须设置独立 TAS
 拖动状态标题左侧的六点手柄，松开自动保存。聚焦手柄后也可用方向键移动。排序仅影响看板显示，所有客户端共享，新建任务默认状态和 MCP 状态列表顺序保持不变。
 
 `GET /api/state` 返回 `boardOrder`。网页通过 `POST /api/statuses/order` 提交原顺序 `previous` 和新顺序 `boardOrder`（完整状态名称数组）。原顺序过期或状态集合不符时返回 409。
+
+网页状态管理通过 `POST /api/config/batch` 提交状态和优先级变更。请求体含 operations 数组，每项包含配置接口 path 与参数对象 body。全部操作验证成功后一次保存，失败不保留部分变更。MCP 单项修改状态说明仍使用原接口。

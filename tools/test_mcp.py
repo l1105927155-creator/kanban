@@ -128,7 +128,7 @@ async def exercise(env, data_file, restart):
                        "old_list_compact_chars": compact(old_list),
                        "new_list_compact_chars": compact({"tasks": new_tasks, "total": len(new_tasks), "nextCursor": ""})}
             check("列表摘要保留定位信息但不回显目标备注", all(set(t) == {
-                "id", "title", "status", "priority", "workspace", "dueDate", "updatedAt"} for t in new_tasks))
+                "id", "title", "status", "priority", "workspace", "dueDate", "updatedAt", "archived"} for t in new_tasks))
             check("列表未丢失快照任务", {t["id"] for t in new_tasks} == {t["id"] for t in old_list["tasks"]})
 
             # Snapshot histories must match every non-view event before any mutation.
@@ -158,6 +158,8 @@ async def exercise(env, data_file, restart):
             due_date = (today + datetime.timedelta(days=3)).isoformat()
             later_due_date = (today + datetime.timedelta(days=7)).isoformat()
             past_date = (today - datetime.timedelta(days=1)).isoformat()
+            for field in ("status", "priority"):
+                await call("create_task", {"title": title, field: "不存在-" + title}, error=True)
             created = await call("create_task", {"title": title, "goal": goal, "note": note,
                                "priority": config["priorities"][0], "workspace": "D:/mcp-test", "status": status_a,
                                "due_date": due_date})
@@ -165,8 +167,10 @@ async def exercise(env, data_file, restart):
             check("创建确认精简且返回实际规范化字段", created["title"] == title and
                   created["workspace"] == "D:\\mcp-test" and created["dueDate"] == due_date and
                   "goal" not in created and "note" not in created)
-            duplicate = await call("create_task", {"title": title})
-            check("创建重名时返回实际去重标题", duplicate["title"] != title)
+            await call("create_task", {"title": title}, error=True)
+            duplicate = await call("create_task", {"title": title + "系列", "status": status_b})
+            check("创建拒绝重名", duplicate["title"] == title + "系列")
+            await call("update_task", {"task_id": duplicate["task_id"], "title": title}, error=True)
             exact = await call("task_brief", {"title": title})
             check("完整标题唯一定位且目标备注不截断", exact["found"] and exact["task"]["id"] == task_id and
                   exact["task"]["goal"] == goal and exact["task"]["note"] == note)
@@ -176,6 +180,12 @@ async def exercise(env, data_file, restart):
             second = await call("list_tasks", {"keyword": title, "limit": 1, "cursor": series["nextCursor"]})
             check("系列搜索与稳定分页", series["total"] == 2 and second["total"] == 2 and
                   second["tasks"][0]["id"] != series["tasks"][0]["id"] and not second["nextCursor"])
+            filtered = await call("list_tasks", {"keyword": title, "status": [status_a],
+                                  "priority": [config["priorities"][0]],
+                                  "due_from": due_date, "due_to": due_date})
+            check("组合筛选状态优先级和日期", [t["id"] for t in filtered["tasks"]] == [task_id])
+            excluded = await call("list_tasks", {"keyword": title, "exclude_status": [status_a]})
+            check("排除状态", [t["id"] for t in excluded["tasks"]] == [duplicate["task_id"]])
             detail = await call("list_tasks", {"keyword": title, "detail": True})
             check("显式列表详情保留完整目标与截止日期",
                   any(t.get("goal") == goal and t.get("dueDate") == due_date for t in detail["tasks"]))
@@ -238,6 +248,8 @@ async def exercise(env, data_file, restart):
                   archived_again["archived"] is True and archived_again["changed"] is False)
             hidden = await call("task_brief", {"title": title})
             archived = await call("task_brief", {"title": title, "include_archived": True})
+            await call("update_task", {"task_id": task_id, "note": "不得修改"}, error=True)
+            await call("add_progress", {"task_id": task_id, "text": "不得追加"}, error=True)
             check("归档查询显式开启并读取完整历史", not hidden["found"] and archived["found"] and
                   len([e for e in archived["logs"] if e["type"] == "progress"]) == 7)
             restored_result = await call("restore_task", {"task_id": task_id})

@@ -12,6 +12,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import socket
 import sys
@@ -92,29 +93,40 @@ def save_data(data):
     os.replace(tmp, DATA_FILE)
 
 
+class BoardDataError(RuntimeError):
+    """无法安全读取现有数据，禁止覆盖。"""
+
+
 def load_data():
-    if not os.path.exists(DATA_FILE):
-        data = default_data()
-        save_data(data)
-        return data
     try:
         with open(DATA_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        # 数据文件损坏时先留档再重建，避免应用无法启动
-        broken = DATA_FILE + ".broken-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-        try:
-            os.replace(DATA_FILE, broken)
-        except OSError:
-            pass
-        data = default_data()
-        save_data(data)
-        return data
+    except (ValueError, OSError, RecursionError) as exc:
+        raise BoardDataError("无法读取 data.json，已停止写入，请检查文件或恢复备份") from exc
+
+    def invalid(field):
+        raise BoardDataError(f"data.json 中 {field} 结构异常，已停止写入，请检查文件或恢复备份")
+
     if not isinstance(data, dict):
-        data = default_data()
+        invalid("根节点")
+    for key in ("tasks", "logs"):
+        if not isinstance(data.get(key), list):
+            invalid(key)
+        ids = set()
+        for entry in data[key]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"] or entry["id"] in ids:
+                invalid(key)
+            ids.add(entry["id"])
+    for key in ("statuses", "priorities", "boardOrder"):
+        if key in data and (not isinstance(data[key], list) or
+                            any(not isinstance(v, str) or not v.strip() for v in data[key])):
+            invalid(key)
+    if not data.get("statuses"):
+        invalid("statuses")
+    for key in ("statusDescriptions", "statusColors", "priorityColors", "progressRequests"):
+        if key in data and not isinstance(data[key], dict):
+            invalid(key)
     data.setdefault("version", 1)
-    if not isinstance(data.get("statuses"), list) or not data["statuses"]:
-        data["statuses"] = list(DEFAULT_STATUSES)
     # 核心状态固定存在，供新建任务默认状态和已完成任务的期限筛选使用
     for name in PROTECTED_STATUSES:
         if name not in data["statuses"]:
@@ -152,9 +164,9 @@ def load_data():
         str(k): str(v) for k, v in pcolors.items()
         if k in data["priorities"] and isinstance(v, str) and COLOR_RE.match(v)
     }
-    if not isinstance(data.get("tasks"), list):
-        data["tasks"] = []
     for task in data["tasks"]:
+        if any(not isinstance(task.get(k), str) or not task[k].strip() for k in ("title", "status")):
+            invalid("任务标题或状态")
         # 优先级可留空；已删除的优先级在任务上回退为未设置
         if task.get("priority") not in data["priorities"]:
             task["priority"] = ""
@@ -163,9 +175,7 @@ def load_data():
         try:
             task["dueDate"] = normalize_due_date(task.get("dueDate", ""))
         except ValueError:
-            task["dueDate"] = ""
-    if not isinstance(data.get("logs"), list):
-        data["logs"] = []
+            invalid("任务截止日期")
     return data
 
 
@@ -201,6 +211,51 @@ def unique_task_title(data, title, exclude_id=None):
     return f"{title} ({number})"
 
 
+def parse_task_filters(query):
+    """将保留空值的查询参数转换为 filter_tasks 参数。"""
+    due_from = query.get("due_from", [""])[0]
+    due_to = query.get("due_to", [""])[0]
+    due_filter = query.get("due_filter", ["all"])[0]
+    for date in (due_from, due_to):
+        if date and normalize_due_date(date) != date:
+            raise ValueError("日期格式错误")
+    if due_from and due_to and due_from > due_to:
+        raise ValueError("开始日期不能晚于结束日期")
+    if due_filter not in ("all", "overdue", "not_overdue", "notDue"):
+        raise ValueError("无效的期限筛选")
+    return dict(keyword=query.get("keyword", [""])[0],
+                exact=query.get("exact", ["0"])[0] == "1",
+                statuses=query.get("status", []), exclude_statuses=query.get("exclude_status", []),
+                priorities=query.get("priority", []), due_from=due_from, due_to=due_to,
+                due_filter=due_filter)
+
+
+def filter_tasks(tasks, *, keyword="", exact=False, statuses=(), exclude_statuses=(),
+                 priorities=(), due_from="", due_to="", due_filter="all"):
+    """按标题、状态、优先级和期限组合筛选。归档范围由调用方决定。"""
+    today = today_date_str()
+    result = []
+    for task in tasks:
+        title = task.get("title", "")
+        status = task.get("status")
+        due = task.get("dueDate", "")
+        if keyword and not (title == keyword if exact else keyword.casefold() in title.casefold()):
+            continue
+        if any(statuses) and status not in statuses or status in exclude_statuses:
+            continue
+        if priorities and task.get("priority", "") not in priorities:
+            continue
+        if due_from and (not due or due < due_from) or due_to and (not due or due > due_to):
+            continue
+        if due_filter != "all":
+            if not due or status == "已完成":
+                continue
+            if (due < today) != (due_filter == "overdue"):
+                continue
+        result.append(task)
+    return result
+
+
 def normalize_workspace(value):
     """统一「项目/工作区」路径写法，保证不同来源写入后格式一致。
 
@@ -210,6 +265,8 @@ def normalize_workspace(value):
     path = ("" if value is None else str(value)).strip().strip('"').strip("'").strip()
     if not path:
         return ""
+    if path.startswith("/") and not path.startswith("//"):
+        return posixpath.normpath(path)
     path = path.replace("/", "\\")
     unc = path.startswith("\\\\")
     parts = [part for part in path.split("\\") if part]
@@ -417,6 +474,13 @@ class BoardServer(ThreadingHTTPServer):
 class BoardHandler(BaseHTTPRequestHandler):
     server_version = "TaskBoard/1.0"
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except BoardDataError as exc:
+            self.close_connection = True
+            self._send_error_json(503, str(exc))
+
     def log_message(self, *args):
         pass
 
@@ -622,9 +686,19 @@ class BoardHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._send_json({"ok": True, "app": "task-board", "time": now_iso(), "isolated": ISOLATED})
         if path == "/api/state":
+            try:
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                filters = parse_task_filters(query)
+            except ValueError as exc:
+                return self._send_error_json(400, str(exc))
             with _lock:
                 data = load_data()
+            active = (task for task in data["tasks"] if not task.get("archived"))
+            matches = [task["id"] for task in filter_tasks(active, **filters)]
+            if query.get("matches_only") == ["1"]:
+                return self._send_json({"matchedTaskIds": matches})
             return self._send_json({
+                "matchedTaskIds": matches,
                 "statuses": data["statuses"],
                 "boardOrder": data.get("boardOrder", data["statuses"]),
                 "statusDescriptions": data.get("statusDescriptions", {}),
@@ -708,6 +782,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._set_topmost(body)
         if path == "/api/statuses":
             return self._add_status(body)
+        if path == "/api/config/batch":
+            return self._config_batch(body)
         if path == "/api/statuses/order":
             return self._order_statuses(body)
         if path == "/api/statuses/rename":
@@ -763,7 +839,13 @@ class BoardHandler(BaseHTTPRequestHandler):
                 raise ValueError()
         except ValueError:
             return self._send_error_json(400, "limit 必须为 1–100 的整数")
-        scope = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+        try:
+            filters = parse_task_filters(query)
+        except ValueError as exc:
+            return self._send_error_json(400, str(exc))
+        scope = hashlib.sha256(json.dumps(
+            [values, filters],
+            sort_keys=True).encode()).hexdigest()
         with _lock:
             data = load_data()
             rev = data_rev()
@@ -779,18 +861,15 @@ class BoardHandler(BaseHTTPRequestHandler):
                         raise ValueError()
                 except (ValueError, KeyError, TypeError, UnicodeError):
                     return self._send_error_json(400, "无效的列表游标")
-            keyword = values["keyword"]
-            tasks = [t for t in data["tasks"] if
-                     (values["include_archived"] == "1" or not t.get("archived")) and
-                     (not values["status"] or t.get("status") == values["status"]) and
-                     (not keyword or (t.get("title", "") == keyword if values["exact"] == "1"
-                                      else keyword.casefold() in t.get("title", "").casefold()))]
+            tasks = filter_tasks(
+                [t for t in data["tasks"] if values["include_archived"] == "1" or not t.get("archived")],
+                **filters)
             tasks.sort(key=lambda t: t["id"])
             total = len(tasks)
             selected = tasks[offset:offset + limit]
             if values["detail"] != "1":
                 selected = [{k: t.get(k, "") for k in
-                             ("id", "title", "status", "priority", "workspace", "dueDate", "updatedAt")}
+                             ("id", "title", "status", "priority", "workspace", "dueDate", "updatedAt", "archived")}
                             for t in selected]
             next_cursor = ""
             if offset + limit < total:
@@ -815,11 +894,17 @@ class BoardHandler(BaseHTTPRequestHandler):
             return self._send_error_json(400, "截止日期不能早于今天")
         with _lock:
             data = load_data()
-            if status not in data["statuses"]:
+            for field in ("status", "priority"):
+                if field in body and not isinstance(body[field], str):
+                    return self._send_error_json(400, field + " 必须为字符串")
+            if not status:
                 status = data["statuses"][0]
-            if priority not in data["priorities"]:
-                priority = ""
-            title = unique_task_title(data, title)
+            elif status not in data["statuses"]:
+                return self._send_error_json(400, "状态不存在，请查看看板配置")
+            if priority and priority not in data["priorities"]:
+                return self._send_error_json(400, "优先级不存在，请查看看板配置")
+            if any(t.get("title") == title for t in data["tasks"]):
+                return self._send_error_json(409, "任务标题已存在")
             ts = now_iso()
             task = {
                 "id": gen_id("task-"),
@@ -902,6 +987,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             task = find_task(data, task_id)
             if task is None:
                 return self._send_error_json(404, "任务不存在")
+            if task.get("archived"):
+                return self._send_error_json(409, "归档任务只读，请先恢复")
             if status is not None and status not in data["statuses"]:
                 return self._send_error_json(400, "状态不存在")
             if status is not None and task.get("status") != status:
@@ -942,6 +1029,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             task = find_task(data, task_id)
             if not task:
                 return self._send_error_json(404, "任务不存在")
+            if task.get("archived"):
+                return self._send_error_json(409, "归档任务只读，请先恢复")
             if ("dueDate" in body and new_due_date != task.get("dueDate", "")
                     and new_due_date and new_due_date < today_date_str()):
                 return self._send_error_json(400, "截止日期不能早于今天")
@@ -951,7 +1040,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 if not title:
                     return self._send_error_json(400, "标题不能为空")
                 if title != task.get("title"):
-                    title = unique_task_title(data, title, exclude_id=task_id)
+                    if any(t.get("title") == title and t.get("id") != task_id for t in data["tasks"]):
+                        return self._send_error_json(409, "任务标题已存在")
                     changes.append({"field": "title", "from": task.get("title", ""), "to": title})
                     task["title"] = title
             if "workspace" in body:
@@ -1013,6 +1103,8 @@ class BoardHandler(BaseHTTPRequestHandler):
             task = find_task(data, task_id)
             if not task:
                 return self._send_error_json(404, "任务不存在")
+            if task.get("archived"):
+                return self._send_error_json(409, "归档任务只读，请先恢复")
             add_log(data, "delete", task, snapshot={
                 "title": task.get("title", ""),
                 "workspace": task.get("workspace", ""),
@@ -1027,6 +1119,103 @@ class BoardHandler(BaseHTTPRequestHandler):
             data["tasks"].remove(task)
             save_data(data)
         return self._send_json({"ok": True})
+
+    def _config_batch(self, body):
+        """在内存中验证全部配置操作，成功后一次保存。"""
+        operations = body.get("operations")
+        if not isinstance(operations, list) or len(operations) > 500:
+            return self._send_error_json(400, "配置操作列表无效")
+        with _lock:
+            data = load_data()
+            try:
+                for operation in operations:
+                    if not isinstance(operation, dict):
+                        raise ValueError("配置操作无效")
+                    path = operation.get("path")
+                    values = operation.get("body")
+                    if not isinstance(values, dict):
+                        raise ValueError("配置参数无效")
+                    self._apply_config_operation(data, path, values)
+            except ValueError as exc:
+                return self._send_error_json(409, str(exc))
+            if operations:
+                save_data(data)
+        return self._send_json({"ok": True})
+
+    def _apply_config_operation(self, data, path, values):
+        routes = {
+            "/api/statuses": ("status", "add"),
+            "/api/statuses/delete": ("status", "delete"),
+            "/api/statuses/rename": ("status", "rename"),
+            "/api/statuses/description": ("status", "description"),
+            "/api/statuses/color": ("status", "color"),
+            "/api/priorities": ("priority", "add"),
+            "/api/priorities/delete": ("priority", "delete"),
+            "/api/priorities/rename": ("priority", "rename"),
+            "/api/priorities/color": ("priority", "color"),
+        }
+        if not isinstance(path, str) or path not in routes:
+            raise ValueError("未知配置操作")
+        kind, action = routes[path]
+        status = kind == "status"
+        names = data["statuses" if status else "priorities"]
+        colors = data.setdefault("statusColors" if status else "priorityColors", {})
+        name = self._clean(values.get("name"))
+        if action == "add":
+            if not name or name in names:
+                raise ValueError("名称为空或已存在")
+            names.append(name)
+            if status:
+                data.setdefault("boardOrder", list(data["statuses"][:-1])).append(name)
+            return
+        if action == "rename":
+            old = self._clean(values.get("from"))
+            new = self._clean(values.get("to"))
+            if old not in names or not new or (new != old and new in names):
+                raise ValueError("原名称不存在或新名称无效")
+            if new == old:
+                return
+            if status and old in PROTECTED_STATUSES:
+                raise ValueError("核心状态不可重命名")
+            if any(t.get("archived") and t.get(kind) == old for t in data["tasks"]):
+                raise ValueError("归档任务使用此配置，请先恢复任务")
+            names[names.index(old)] = new
+            if status and "boardOrder" in data:
+                data["boardOrder"][data["boardOrder"].index(old)] = new
+            mappings = [colors]
+            if status:
+                mappings.append(data.setdefault("statusDescriptions", {}))
+            for mapping in mappings:
+                if old in mapping:
+                    mapping[new] = mapping.pop(old)
+            for task in data["tasks"]:
+                if task.get(kind) == old:
+                    task[kind] = new
+                    task["updatedAt"] = now_iso()
+                    add_log(data, "update", task, changes=[{"field": kind, "from": old, "to": new}])
+            return
+        if name not in names:
+            raise ValueError("配置名称不存在")
+        if action == "delete":
+            if (status and name in PROTECTED_STATUSES or
+                    any(t.get(kind) == name for t in data["tasks"])):
+                raise ValueError("核心状态或仍被任务使用的配置不可删除")
+            names.remove(name)
+            colors.pop(name, None)
+            if status:
+                data.get("statusDescriptions", {}).pop(name, None)
+                if "boardOrder" in data:
+                    data["boardOrder"].remove(name)
+        elif action == "color":
+            color = self._clean(values.get("color"))
+            if color and not COLOR_RE.match(color):
+                raise ValueError("颜色格式应为 #RRGGBB")
+            if color:
+                colors[name] = color
+            else:
+                colors.pop(name, None)
+        elif action == "description":
+            data.setdefault("statusDescriptions", {})[name] = self._clean_multiline(values.get("description"))
 
     # ---------- 状态 ----------
 
@@ -1104,6 +1293,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send_error_json(409, "核心状态「%s」不可重命名" % old)
             if new in data["statuses"]:
                 return self._send_error_json(409, "状态名称已存在")
+            if any(t.get("archived") and t.get("status") == old for t in data["tasks"]):
+                return self._send_error_json(409, "归档任务使用此配置，请先恢复任务")
             idx = data["statuses"].index(old)
             data["statuses"][idx] = new
             if "boardOrder" in data:
@@ -1193,6 +1384,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 return self._send_json({"priorities": data["priorities"], "renamed": 0})
             if new in data["priorities"]:
                 return self._send_error_json(409, "优先级名称已存在")
+            if any(t.get("archived") and t.get("priority") == old for t in data["tasks"]):
+                return self._send_error_json(409, "归档任务使用此配置，请先恢复任务")
             idx = data["priorities"].index(old)
             data["priorities"][idx] = new
             colors = data.setdefault("priorityColors", {})
@@ -1395,7 +1588,9 @@ def already_running():
 def main():
     if ISOLATED or not os.path.isfile(os.path.join(APP_DIR, "remote-url.txt")):
         with _lock:
-            load_data()  # 确保 data.json 存在
+            # 仅启动时初始化新看板，运行中丢失数据文件不得自动重建。
+            if not os.path.lexists(DATA_FILE):
+                save_data(default_data())
     port = already_running()
     if port:
         # 补写端口文件：即使文件曾被删除，也能让启动器直接读到端口

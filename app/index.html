@@ -34,12 +34,20 @@
   <button class="tab" data-view="logs">操作日志 <span class="tab-count" id="countLogs">0</span></button>
 </nav>
 <div class="board-filter-bar" id="boardFilterBar" hidden>
-  <span class="board-filter-name">任务期限</span>
+  <div class="filter-heading"><span class="board-filter-name">任务期限</span>
   <div class="board-filter-options" role="group" aria-label="任务期限筛选">
     <button type="button" class="filter-chip active" data-action="set-due-filter" data-due-filter="all" aria-pressed="true">全部</button>
     <button type="button" class="filter-chip" data-action="set-due-filter" data-due-filter="overdue" aria-pressed="false">已逾期</button>
     <button type="button" class="filter-chip" data-action="set-due-filter" data-due-filter="notDue" aria-pressed="false">未逾期</button>
   </div>
+  <button class="icon-btn filter-toggle" data-action="toggle-filters" aria-expanded="false" aria-controls="extraFilters" aria-label="展开或收起任务筛选" id="filterToggle">
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/>
+    </svg>
+    <span id="filterCount"></span>
+    <svg class="filter-chevron" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+  </button></div>
+  <div id="extraFilters" inert><div id="filterContent"></div></div>
 </div>
 <main id="main"></main>
 <div id="modalRoot"></div>

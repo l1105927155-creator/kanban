@@ -12,6 +12,7 @@
     logs: [],
     view: "board",   // board | archive | logs
     search: "",
+    filtersOpen: false, filterStatuses: [], filterPriorities: [], incomplete: false, dueFrom: "", dueTo: "",
     dueFilter: "all",   // 看板任务期限筛选：all | overdue | notDue
     logTypes: [],       // 日志类型多选：已选中的类型键，默认全选（见 ALL_LOG_TYPES）
     logRange: "all",    // 日志时间范围：all | today | 7d | 30d
@@ -141,12 +142,81 @@
     return (task.title || "").toLowerCase().indexOf(state.search.toLowerCase()) >= 0;
   }
 
-  function matchDueFilter(task) {
-    if (state.dueFilter === "all") return true;
-    if (!task.dueDate || task.status === COMPLETED_STATUS) return false;
-    var overdue = isTaskOverdue(task);
-    return state.dueFilter === "overdue" ? overdue : !overdue;
+  var filterResultKey = "", filterIds = null, filterRequest = 0;
+  function filterKey() {
+    var q = new URLSearchParams();
+    state.filterStatuses.forEach(function (v) { q.append("status", v); });
+    if (state.incomplete) q.append("exclude_status", COMPLETED_STATUS);
+    state.filterPriorities.forEach(function (v) { q.append("priority", v); });
+    if (state.dueFrom) q.set("due_from", state.dueFrom);
+    if (state.dueTo) q.set("due_to", state.dueTo);
+    if (state.dueFilter !== "all") q.set("due_filter", state.dueFilter === "notDue" ? "not_overdue" : "overdue");
+    return q.toString();
   }
+  function fetchFilters(force) {
+    var key = filterKey();
+    if (!force && key === filterResultKey) return;
+    filterResultKey = key;
+    var request = ++filterRequest;
+    filterIds = null;
+    if (!key) return;
+    api("/api/state?matches_only=1&" + key).then(function (result) {
+      if (request !== filterRequest) return;
+      if (!Array.isArray(result.matchedTaskIds)) throw new Error("筛选结果缺少 matchedTaskIds");
+      filterIds = new Set(result.matchedTaskIds);
+      render();
+    }).catch(function (err) {
+      if (request !== filterRequest) return;
+      filterResultKey = null;
+      filterIds = null;
+      toast(err.message, true);
+    });
+  }
+  function matchExtraFilters(task) {
+    return filterResultKey === "" || !!filterIds && filterIds.has(task.id);
+  }
+
+  function renderExtraFilters() {
+    var panel = document.getElementById("extraFilters");
+    var toggle = document.getElementById("filterToggle");
+    panel.toggleAttribute("inert", !state.filtersOpen);
+    toggle.setAttribute("aria-expanded", String(state.filtersOpen));
+    var count = Number(state.incomplete || state.filterStatuses.length > 0) +
+      Number(state.filterPriorities.length > 0) + Number(!!(state.dueFrom || state.dueTo));
+    document.getElementById("filterCount").textContent = count ? String(count) : "";
+    toggle.title = (state.filtersOpen ? "收起" : "展开") + "更多筛选" + (count ? "（已启用 " + count + " 项）" : "");
+    toggle.setAttribute("aria-label", toggle.title);
+    function chip(label, action, value, active) {
+      return '<button type="button" class="filter-chip' + (active ? ' active' : '') +
+        '" data-action="' + action + '" data-value="' + esc(value) + '" aria-pressed="' + active + '">' + esc(label) + '</button>';
+    }
+    document.getElementById("filterContent").innerHTML = '<div class="extra-filter-row"><span class="board-filter-name">任务状态</span>' +
+      chip("全部", "filter-status-all", "", !state.filterStatuses.length && !state.incomplete) +
+      chip("未完成", "filter-incomplete", "", state.incomplete) +
+      state.statuses.map(function (v) { return chip(v, "filter-status", v, state.filterStatuses.indexOf(v) >= 0); }).join("") +
+      '</div><div class="extra-filter-row"><span class="board-filter-name">优先级</span>' +
+      chip("全部", "filter-priority-all", "", !state.filterPriorities.length) +
+      state.priorities.concat([""]).map(function (v) { return chip(v || "未设置", "filter-priority", v, state.filterPriorities.indexOf(v) >= 0); }).join("") +
+      '<button class="filter-reset" data-action="reset-filters">重置</button></div><div class="extra-filter-row"><span class="board-filter-name">截止日期</span>' +
+      '<input type="date" aria-label="开始日期" data-filter-date="dueFrom" value="' + esc(state.dueFrom) + '"> 至 ' +
+      '<input type="date" aria-label="结束日期" data-filter-date="dueTo" value="' + esc(state.dueTo) + '"></div>';
+  }
+
+  function toggleFilterValue(list, value) {
+    var index = list.indexOf(value);
+    if (index < 0) list.push(value); else list.splice(index, 1);
+  }
+
+  document.addEventListener("change", function (ev) {
+    var field = ev.target.getAttribute("data-filter-date");
+    if (field === "dueFrom" || field === "dueTo") {
+      var from = field === "dueFrom" ? ev.target.value : state.dueFrom;
+      var to = field === "dueTo" ? ev.target.value : state.dueTo;
+      if (from && to && from > to) { toast("开始日期不能晚于结束日期", true); renderExtraFilters(); return; }
+      state[field] = ev.target.value;
+      render();
+    }
+  });
 
   // ---------- 网络 ----------
 
@@ -163,7 +233,9 @@
     return fetch(path, opts).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
-          throw new Error((data && data.error) || ("请求失败（HTTP " + res.status + "）"));
+          var error = new Error((data && data.error) || ("请求失败（HTTP " + res.status + "）"));
+          error.status = res.status;
+          throw error;
         }
         return data;
       });
@@ -175,6 +247,7 @@
   }
 
   function applyServerData(results) {
+    fetchFilters(true);
     state.statuses = results[0].statuses || [];
     state.boardOrder = results[0].boardOrder || state.statuses;
     state.statusDescriptions = results[0].statusDescriptions || {};
@@ -195,10 +268,12 @@
     });
   }
 
+  var dataWarningShown = false;
   function syncFromServer() {
-    // 轮询触发的静默同步：失败不打扰用户；日志页只刷新列表，避免打断筛选输入
+    // 数据不可用时只提示一次，保留当前页面。
     return loadServerData().then(function (results) {
       if (sorting) return;
+      dataWarningShown = false;
       applyServerData(results);
       if (state.view === "logs" && document.getElementById("logsList")) {
         renderTabs();
@@ -206,7 +281,12 @@
       } else {
         render();
       }
-    }).catch(function () { /* 服务暂时不可用，等待下次轮询重试 */ });
+    }).catch(function (err) {
+      if (err.status === 503 && !dataWarningShown) {
+        dataWarningShown = true;
+        toast(err.message, true);
+      }
+    });
   }
 
   function pollTick() {
@@ -215,6 +295,7 @@
     var today = todayDateStr();
     if (lastToday && today !== lastToday) {
       lastToday = today;
+      fetchFilters(true);
       render();
     }
     api("/api/rev").then(function (result) {
@@ -317,6 +398,8 @@
     var bar = document.getElementById("boardFilterBar");
     if (!bar) return;
     bar.hidden = state.view !== "board";
+    renderExtraFilters();
+    fetchFilters(false);
     var buttons = bar.querySelectorAll("[data-due-filter]");
     for (var i = 0; i < buttons.length; i++) {
       var active = buttons[i].getAttribute("data-due-filter") === state.dueFilter;
@@ -431,13 +514,13 @@
     var columns = (state.boardOrder || state.statuses).map(function (name) {
       var index = state.statuses.indexOf(name);
       var list = state.tasks.filter(function (t) {
-        return !t.archived && t.status === name && matchSearch(t) && matchDueFilter(t);
+        return !t.archived && t.status === name && matchSearch(t) && matchExtraFilters(t);
       }).sort(function (a, b) {
         return (b.updatedAt || "").localeCompare(a.updatedAt || "");
       });
       var cards = list.map(renderCard).join("");
       // 单列模式默认收起；搜索时自动展开，便于直接看到匹配结果
-      var expanded = !!state.expandedCols[name] || !!state.search || state.dueFilter !== "all";
+      var expanded = !!state.expandedCols[name] || !!state.search || state.dueFilter !== "all" || !!state.filterStatuses.length || !!state.filterPriorities.length || state.incomplete || !!state.dueFrom || !!state.dueTo;
       var expandBtn = list.length > 0
         ? '<button class="column-expand" data-action="toggle-column" aria-expanded="' + (expanded ? "true" : "false") + '">' +
           (expanded ? "收起" : "展开") + '</button>'
@@ -506,7 +589,6 @@
         '</div>' +
         '<div class="archive-actions">' +
         '<button class="btn btn-sm" data-action="restore-task" data-id="' + esc(t.id) + '">恢复</button>' +
-        '<button class="btn btn-sm btn-danger-ghost" data-action="delete-task" data-id="' + esc(t.id) + '">删除</button>' +
         '</div></div>';
     }).join("") + '</div>';
   }
@@ -967,9 +1049,12 @@
     }).catch(function (err) { toast(err.message, true); });
   }
 
+  var editOriginal = null;
   function openEditModal(id, prefill, noAnim) {
     var task = taskById(id);
     if (!task) return;
+    if (task.archived) { toast("请先恢复归档任务", true); return; }
+    editOriginal = Object.assign({}, task);
     var p = prefill || {};
     var title = p.title !== undefined ? p.title : task.title;
     var workspace = p.workspace !== undefined ? p.workspace : (task.workspace || "");
@@ -1008,21 +1093,20 @@
     var title = val("etTitle").trim();
     if (!title) { toast("标题不能为空", true); return; }
     var task = taskById(id);
-    var originalDueDate = task ? (task.dueDate || "") : "";
+    var originalDueDate = editOriginal.dueDate || "";
     var dueDate = val("etDueDate");
     if (dueDate && dueDate !== originalDueDate && dueDate < todayDateStr()) {
       toast("截止日期不能早于今天", true);
       return;
     }
-    api("/api/tasks/" + encodeURIComponent(id), "PATCH", {
-      title: title,
-      workspace: val("etWorkspace"),
-      goal: val("etGoal"),
-      note: val("etNote"),
-      status: val("etStatus"),
-      priority: val("etPriority"),
-      dueDate: dueDate
-    }).then(function (result) {
+    var values = {title: title, workspace: val("etWorkspace"), goal: val("etGoal"),
+      note: val("etNote"), status: val("etStatus"), priority: val("etPriority"), dueDate: dueDate};
+    var changes = {};
+    Object.keys(values).forEach(function (key) {
+      if (values[key] !== (editOriginal[key] || "")) changes[key] = values[key];
+    });
+    if (!Object.keys(changes).length) { closeModal(); toast("没有检测到修改"); return; }
+    api("/api/tasks/" + encodeURIComponent(id), "PATCH", changes).then(function (result) {
       toast(result.changed ? "修改已保存" : "没有检测到修改");
       return refresh().then(function () { renderDetailModal(id); });
     }).catch(function (err) { toast(err.message, true); });
@@ -1115,8 +1199,8 @@
       '<button class="btn" data-action="duplicate-task" data-id="' + esc(id) + '">复制任务</button>' +
       '<button class="btn" data-action="close-modal">关闭</button>' +
       archiveButton +
-      '<button class="btn btn-danger-ghost" data-action="delete-task" data-id="' + esc(id) + '">删除</button>' +
-      '<button class="btn btn-primary" data-action="edit-task" data-id="' + esc(id) + '">编辑</button>' +
+      (task.archived ? "" : '<button class="btn btn-danger-ghost" data-action="delete-task" data-id="' + esc(id) + '">删除</button>' +
+      '<button class="btn btn-primary" data-action="edit-task" data-id="' + esc(id) + '">编辑</button>') +
       '</div>');
   }
 
@@ -1583,52 +1667,40 @@
   }
 
   function applyStatusDraft() {
-    // 依序执行：删除 -> 新增 -> 重命名 -> 保存说明/主题色；任一步失败即中断并提示
+    // 收集配置变更，由服务端统一校验并保存。
     syncDraftsFromDom();
     if (!validateStatusDraft() || !validatePriorityDraft()) return Promise.reject(new Error("__invalid__"));
-    var steps = [];
+    var operations = [];
     Object.keys(statusDeleted).forEach(function (name) {
-      steps.push(function () { return api("/api/statuses/delete", "POST", { name: name }); });
+      operations.push({ path: "/api/statuses/delete", body: { name: name } });
     });
     statusDraft.forEach(function (item) {
       if (!item.orig) {
-        steps.push(function () { return api("/api/statuses", "POST", { name: item.name }); });
+        operations.push({ path: "/api/statuses", body: { name: item.name } });
       } else if (item.name !== item.orig) {
-        steps.push(function () {
-          return api("/api/statuses/rename", "POST", { from: item.orig, to: item.name });
-        });
+        operations.push({ path: "/api/statuses/rename", body: { from: item.orig, to: item.name } });
       }
       if (item.desc !== item.descOrig) {
-        steps.push(function () {
-          return api("/api/statuses/description", "POST", { name: item.name, description: item.desc });
-        });
+        operations.push({ path: "/api/statuses/description", body: { name: item.name, description: item.desc } });
       }
       if ((item.color || "") !== (item.colorOrig || "")) {
-        steps.push(function () {
-          return api("/api/statuses/color", "POST", { name: item.name, color: item.color || "" });
-        });
+        operations.push({ path: "/api/statuses/color", body: { name: item.name, color: item.color || "" } });
       }
     });
     Object.keys(priorityDeleted).forEach(function (name) {
-      steps.push(function () { return api("/api/priorities/delete", "POST", { name: name }); });
+      operations.push({ path: "/api/priorities/delete", body: { name: name } });
     });
     priorityDraft.forEach(function (item) {
       if (!item.orig) {
-        steps.push(function () { return api("/api/priorities", "POST", { name: item.name }); });
+        operations.push({ path: "/api/priorities", body: { name: item.name } });
       } else if (item.name !== item.orig) {
-        steps.push(function () {
-          return api("/api/priorities/rename", "POST", { from: item.orig, to: item.name });
-        });
+        operations.push({ path: "/api/priorities/rename", body: { from: item.orig, to: item.name } });
       }
       if ((item.color || "") !== (item.colorOrig || "")) {
-        steps.push(function () {
-          return api("/api/priorities/color", "POST", { name: item.name, color: item.color || "" });
-        });
+        operations.push({ path: "/api/priorities/color", body: { name: item.name, color: item.color || "" } });
       }
     });
-    return steps.reduce(function (chain, step) {
-      return chain.then(step);
-    }, Promise.resolve());
+    return api("/api/config/batch", "POST", { operations: operations });
   }
 
   function finishStatusMgmt() {
@@ -1693,8 +1765,10 @@
     return parts.join("　·　");
   }
 
+  var cleanupIds = [];
   function openCleanupLogsConfirm() {
     var list = filteredLogs();
+    cleanupIds = list.map(function (log) { return log.id; });
     if (!list.length) {
       openModal(
         '<div class="modal-head"><h2>清理日志</h2><button class="icon-btn" data-action="close-modal">×</button></div>' +
@@ -1719,7 +1793,7 @@
   }
 
   function confirmCleanupLogs() {
-    var ids = filteredLogs().map(function (log) { return log.id; });
+    var ids = cleanupIds.slice();
     if (!ids.length) {
       closeModal();
       toast("没有可清理的日志");
@@ -1742,6 +1816,9 @@
   }
 
   function runExport(mode) {
+    if (mode === "filtered" && state.view === "board" && filterKey() && !filterIds) {
+      toast("筛选结果尚未加载，请稍后重试", true); return;
+    }
     var body = { mode: mode };
     if (mode === "filtered") {
       if (state.view === "logs") {
@@ -1753,7 +1830,8 @@
           .map(function (task) { return task.id; });
       } else {
         body.taskIds = state.tasks.filter(function (task) {
-          return !!task.archived === (state.view === "archive") && matchSearch(task);
+          return !!task.archived === (state.view === "archive") && matchSearch(task) &&
+            (state.view !== "board" || matchExtraFilters(task));
         }).map(function (task) { return task.id; });
         var selectedIds = {};
         body.taskIds.forEach(function (id) { selectedIds[id] = true; });
@@ -1868,6 +1946,15 @@
 
     switch (action) {
       case "new-task": openNewTask(); break;
+      case "toggle-filters": state.filtersOpen = !state.filtersOpen; renderExtraFilters(); break;
+      case "filter-status-all": state.filterStatuses = []; state.incomplete = false; render(); break;
+      case "filter-incomplete": state.incomplete = !state.incomplete; state.filterStatuses = []; render(); break;
+      case "filter-status": state.incomplete = false; toggleFilterValue(state.filterStatuses, el.getAttribute("data-value")); render(); break;
+      case "filter-priority-all": state.filterPriorities = []; render(); break;
+      case "filter-priority": toggleFilterValue(state.filterPriorities, el.getAttribute("data-value")); render(); break;
+      case "reset-filters":
+        state.dueFilter = "all"; state.filterStatuses = []; state.filterPriorities = [];
+        state.incomplete = false; state.dueFrom = ""; state.dueTo = ""; render(); break;
       case "set-due-filter":
         state.dueFilter = el.getAttribute("data-due-filter") || "all";
         render();

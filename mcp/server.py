@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 from urllib.parse import urlencode
 
 from mcp.server.fastmcp import FastMCP
@@ -20,8 +20,8 @@ mcp = FastMCP(
     "kanban",
     instructions=(
         "个人跨会话任务看板。查任务：task_brief 按完整标题精确读取，"
-        "已知 task_id 用 get_task，list_tasks 仅用于明确的系列查询。"
-        "改文件前确认范围；方向变化或理解不一致时停下提问。"
+        "精确查询未命中时直接说明，不自行扩大范围。已知 task_id 用 get_task，list_tasks 支持关键词及多条件组合查询。"
+        "归档任务只读，恢复后才能编辑。只有用户明确表示验收通过才能设为已完成；可交付时若配置了待验收则使用该状态，否则保留当前状态并请求验收。按用户授权范围工作，方向变化或理解不一致时提问。"
         "各工具的写入规则见其说明。"
     ),
 )
@@ -147,12 +147,22 @@ def _result(data):
 
 
 @mcp.tool()
-def list_tasks(keyword: str = "", status: str = "", include_archived: bool = False,
-               limit: int = 20, cursor: str = "", detail: bool = False) -> CallToolResult:
-    """按系列关键词/状态查询任务，默认返回摘要；用 nextCursor 续页，筛选和 limit 保持不变。完整标题用 task_brief，配置用 get_board_config。"""
-    return _result(_api("/api/tasks?" + urlencode({
-        "keyword": keyword, "status": status, "include_archived": int(include_archived),
-        "limit": limit, "cursor": cursor, "detail": int(detail)})))
+def list_tasks(keyword: str = "", status: Union[str, list[str]] = "",
+               include_archived: bool = False, limit: int = 20, cursor: str = "",
+               detail: bool = False, exclude_status: Optional[list[str]] = None,
+               priority: Optional[list[str]] = None, due_from: str = "",
+               due_to: str = "", due_filter: str = "all") -> CallToolResult:
+    """组合查询任务。keyword 按标题包含匹配；status 和 priority 列表内取并集，exclude_status 排除指定状态，各条件取交集。未完成的 ABC 系列可用 keyword=ABC、exclude_status=["已完成"]。priority 中空字符串表示未设置。due_from/due_to 为 YYYY-MM-DD（含边界），due_filter 为 all、overdue、not_overdue。后两者均排除已完成和未设期限的任务。默认排除归档，返回摘要；limit 为 1–100（默认 20），detail=true 返回完整字段但不含日志。将 nextCursor 传给 cursor 续页，其余参数保持不变，游标过期从头查。完整标题用 task_brief。"""
+    params = {"keyword": keyword, "include_archived": int(include_archived),
+              "limit": limit, "cursor": cursor, "detail": int(detail),
+              "due_from": due_from, "due_to": due_to, "due_filter": due_filter}
+    if status:
+        params["status"] = [status] if isinstance(status, str) else status
+    if exclude_status:
+        params["exclude_status"] = exclude_status
+    if priority:
+        params["priority"] = priority
+    return _result(_api("/api/tasks?" + urlencode(params, doseq=True)))
 
 
 @mcp.tool()
@@ -179,7 +189,7 @@ def task_brief(title: str, include_archived: bool = False) -> CallToolResult:
 
 @mcp.tool()
 def set_status_description(name: str, description: str) -> CallToolResult:
-    """设置某个状态的简短说明（可留空清除）。说明会展示在看板列标题与任务详情中。"""
+    """仅在用户要求修改状态说明时调用。设置指定状态的说明，空字符串清除。说明展示在看板列标题与任务详情中。"""
     _api("/api/statuses/description", "POST", {"name": name, "description": description})
     return _result({"ok": True})
 
@@ -193,7 +203,7 @@ def get_task(task_id: str) -> CallToolResult:
 @mcp.tool()
 def create_task(title: str, goal: str = "", note: str = "", status: str = "",
                 priority: str = "", workspace: str = "", due_date: str = "") -> CallToolResult:
-    """仅用户要求新增时创建。goal 写预期成果，note 写长期背景约束，不写流水账。默认首个状态；priority 来自配置，空值不设置；workspace 为任务目标工作目录：填写后 Agent 在该目录工作，优先于会话默认工作区，避免产物落在默认目录；为空且会话工作区不含任务内容时，先向用户确认目标位置。due_date 为可选截止日期，格式 YYYY-MM-DD，只能填今天及以后，空值不设置。"""
+    """仅用户要求新增时创建。标题须在全部任务（含归档）中唯一。goal 写预期成果，note 写长期背景约束。状态和优先级先查 get_board_config；状态留空默认首个配置状态，优先级留空表示未设置；无效名称会被拒绝。已完成须用户明确验收通过。核对返回值。workspace 为任务目标工作目录，优先于会话默认工作区。due_date 为 YYYY-MM-DD，只能填今天及以后，空值不设置。"""
     data = {"title": title, "goal": goal, "note": note,
             "priority": priority, "workspace": workspace, "dueDate": due_date}
     if status:
@@ -209,7 +219,7 @@ def update_task(task_id: str, title: Optional[str] = None,
                 status: Optional[str] = None, priority: Optional[str] = None,
                 workspace: Optional[str] = None,
                 due_date: Optional[str] = None) -> CallToolResult:
-    """只更新传入字段；goal 为任务原有需求、note 为备注，两者严禁篡改：仅用户明确要求时才可修改，不擅自改写、补充或删减。进展用 add_progress；完成须验收；priority 为空时清除；workspace 为任务目标工作目录，填写后 Agent 在该目录工作，优先于会话默认工作区。due_date 为截止日期 YYYY-MM-DD，空字符串清除；已有逾期日期可原样保留，改成新日期只能填今天及以后。"""
+    """只更新传入字段，null 表示忽略。归档任务须先恢复。标题须在全部任务中唯一。goal 和 note 仅用户明确要求时修改，保留原意。进展用 add_progress，完成须用户明确验收通过。goal、note、priority、workspace、due_date 传空字符串清除。workspace 优先于会话默认工作区。due_date 为 YYYY-MM-DD，已有逾期日期可原样保留，新日期须为今天及以后。"""
     body = {k: v for k, v in
             {"title": title, "goal": goal, "note": note, "status": status,
              "priority": priority, "workspace": workspace, "dueDate": due_date}.items()
@@ -225,7 +235,7 @@ def update_task(task_id: str, title: Optional[str] = None,
 
 @mcp.tool()
 def archive_task(task_id: str) -> CallToolResult:
-    """归档任务（不删除，可随时恢复）；仅在用户明确要求归档时调用。归档后默认查询不再返回，需 include_archived=True 才能读取。"""
+    """仅用户明确要求时归档。归档后只读，已知 ID 可用 get_task，标题或列表查询需 include_archived=True。编辑前先恢复。"""
     result = _api(_task(task_id) + "/archive", "POST", {})
     task = result["task"]
     return _result({"ok": True, "task_id": task_id, "archived": bool(task.get("archived")),
@@ -244,7 +254,7 @@ def restore_task(task_id: str) -> CallToolResult:
 @mcp.tool()
 def add_progress(task_id: str, text: str, status: Optional[str] = None,
                  request_id: str = "") -> CallToolResult:
-    """阶段成果、结论变化、阻塞或验收时简短记录结果，通常一句话；不记琐碎操作。可原子变更状态，完成须先验收；request_id 用于同一请求重试去重。不覆盖备注。"""
+    """简短记录阶段成果、结论变化、阻塞或验收。可同时变更状态，完成须用户明确验收通过。归档任务须先恢复。request_id 最长 128 字符，同一次请求重试复用，其他请求使用新标识。重试返回原始回执。"""
     if not text.strip():
         raise ValueError("进展内容不能为空")
     body = {"text": text, "request_id": request_id}
